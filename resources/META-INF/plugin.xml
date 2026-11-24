@@ -1,7 +1,7 @@
 <idea-plugin>
   <id>local.airhc</id>
   <name>airhc</name>
-  <version>0.3</version>
+  <version>0.4</version>
   <vendor>local</vendor>
   <description>herdr-core (hc) sessions in an Air-like tool window: titles, statuses, sub-agent tree; each session opens as an editor tab.</description>
   <idea-version since-build="263"/>

@@ -66,7 +66,10 @@ import java.util.concurrent.TimeUnit;
 
 /** Tool window "airhc": herdr-core terminals as an Air-like session list, each opened as an editor tab. */
 public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
-  private static final String ALL = "hc.allProjects";
+  private static final String ALL = "hc.allProjects", MUTE = "airhc.mute";
+  // ponytail: Linux desktop sounds played with paplay; make these settings when another OS or other sounds are needed.
+  private static final String SOUNDS = "/usr/share/sounds/freedesktop/stereo/";
+  private static final Map<String, String> SOUND_FILES = Map.of("done", "complete.oga", "blocked", "dialog-warning.oga");
   private static final String LIST_REQUEST = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"terminal.list\",\"params\":{}}\n";
 
   record Term(String address, String app, String title, String cwd, String status, long activeMs, String parent) {}
@@ -171,6 +174,13 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     }
   }
 
+  /** Which sound a status change deserves: "blocked" when the agent starts waiting for the user, "done" when it stops working. */
+  static String sound(String before, String after) {
+    if (before == null || before.equals(after)) return null;
+    if (after.equals("blocked")) return "blocked";
+    return before.equals("working") ? "done" : null;
+  }
+
   static Icon statusIcon(String status) {
     return switch (status) {
       case "working" -> AnimatedIcon.Default.INSTANCE;
@@ -221,6 +231,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     final Set<String> collapsed = new HashSet<>();
     final Map<String, TerminalViewVirtualFile> tabs = new HashMap<>();
     volatile List<Term> terms = List.of();
+    Map<String, String> statuses; // address → status at the previous read, null before the first
 
     Sessions(Project project, ToolWindow toolWindow) {
       super(new BorderLayout());
@@ -230,23 +241,12 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       var newSession = new JButton("New Session", AllIcons.General.Add);
       newSession.addActionListener(e -> newSession());
       var toolbar = ActionManager.getInstance().createActionToolbar("hc", new DefaultActionGroup(
-          new DumbAwareToggleAction("All Projects", "Show sessions outside this project", AllIcons.General.Filter) {
-            @Override
-            public boolean isSelected(AnActionEvent e) {
-              return props.getBoolean(ALL);
-            }
-
-            @Override
-            public void setSelected(AnActionEvent e, boolean state) {
-              props.setValue(ALL, state);
-              render();
-            }
-
-            @Override
-            public ActionUpdateThread getActionUpdateThread() {
-              return ActionUpdateThread.BGT;
-            }
-          }), true);
+          toggle("All Projects", "Show sessions outside this project", AllIcons.General.Filter, () -> props.getBoolean(ALL), on -> {
+            props.setValue(ALL, on);
+            render();
+          }),
+          toggle("Sounds", "Play a sound when an agent stops or waits for you", AllIcons.Toolwindows.Notifications,
+              () -> !PropertiesComponent.getInstance().getBoolean(MUTE), on -> PropertiesComponent.getInstance().setValue(MUTE, !on))), true);
       toolbar.setTargetComponent(list);
       var top = new JPanel(new BorderLayout());
       top.setBorder(JBUI.Borders.empty(6, 8));
@@ -358,7 +358,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       alarm.addRequest(new Runnable() {
         @Override
         public void run() {
-          if (toolWindow.isVisible()) refresh();
+          refresh(); // also while hidden: sounds must not depend on the panel being shown
           alarm.addRequest(this, 2000);
         }
       }, 0);
@@ -376,14 +376,36 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
         terms = List.of();
         ApplicationManager.getApplication().invokeLater(() -> list.getEmptyText().setText("hc: " + e.getMessage()));
       }
+      notifyChanges(mine());
       render();
+    }
+
+    List<Term> mine() {
+      var base = project.getBasePath();
+      return props.getBoolean(ALL) || base == null ? terms : terms.stream().filter(t -> Path.of(t.cwd()).startsWith(base)).toList();
+    }
+
+    /** Plays at most one sound per kind for the status changes since the previous read; the first read only records. */
+    synchronized void notifyChanges(List<Term> now) {
+      var kinds = new HashSet<String>();
+      if (statuses != null) for (var t : now) {
+        var kind = sound(statuses.get(t.address()), t.status());
+        if (kind != null) kinds.add(kind);
+      }
+      statuses = new HashMap<>();
+      for (var t : now) statuses.put(t.address(), t.status());
+      if (PropertiesComponent.getInstance().getBoolean(MUTE)) return;
+      for (var kind : kinds) {
+        try {
+          new ProcessBuilder("paplay", SOUNDS + SOUND_FILES.get(kind)).start();
+        } catch (Exception ignored) { // no player: stay silent
+        }
+      }
     }
 
     /** Any thread: applies filter and folding to the last read terminals. */
     void render() {
-      var base = project.getBasePath();
-      var mine = props.getBoolean(ALL) || base == null ? terms
-          : terms.stream().filter(t -> Path.of(t.cwd()).startsWith(base)).toList();
+      var mine = mine();
       var all = terms;
       ApplicationManager.getApplication().invokeLater(() -> {
         // Editor tabs carry the same title as the list, and follow it when the agent renames its session.
@@ -439,6 +461,25 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       });
     }
 
+    static DumbAwareToggleAction toggle(String text, String description, Icon icon, java.util.function.BooleanSupplier get, java.util.function.Consumer<Boolean> set) {
+      return new DumbAwareToggleAction(text, description, icon) {
+        @Override
+        public boolean isSelected(AnActionEvent e) {
+          return get.getAsBoolean();
+        }
+
+        @Override
+        public void setSelected(AnActionEvent e, boolean state) {
+          set.accept(state);
+        }
+
+        @Override
+        public ActionUpdateThread getActionUpdateThread() {
+          return ActionUpdateThread.BGT;
+        }
+      };
+    }
+
     interface Job {
       void run() throws Exception;
     }
@@ -475,6 +516,8 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     check(rows(terms, Set.of("Today"), now).equals(List.of("Today", "Older", new Row(t1, "", false))), "fold group");
     check(rows(terms, Set.of("t2"), now).subList(0, 2).equals(List.of("Today", new Row(t2, "", true))), "fold parent");
     check(age(now - 5 * 60_000, now).equals("5m") && age(now - 3 * day, now).equals("3d") && age(now - 15 * day, now).equals("2w"), "age");
+    check("blocked".equals(sound("working", "blocked")) && "done".equals(sound("working", "idle")) && "done".equals(sound("working", "done"))
+        && sound(null, "blocked") == null && sound("idle", "working") == null && sound("blocked", "blocked") == null && sound("done", "idle") == null, "sound");
     System.out.println("self-check ok");
   }
 
