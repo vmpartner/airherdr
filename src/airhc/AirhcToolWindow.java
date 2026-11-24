@@ -10,18 +10,21 @@ import com.intellij.openapi.actionSystem.ActionUpdateThread;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.application.PathManager;
 import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.project.DumbAware;
 import com.intellij.openapi.project.DumbAwareAction;
 import com.intellij.openapi.project.DumbAwareToggleAction;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.ui.Messages;
+import com.intellij.openapi.util.IconLoader;
 import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.openapi.wm.ToolWindowFactory;
 import com.intellij.terminal.frontend.editor.TerminalViewVirtualFile;
 import com.intellij.terminal.frontend.toolwindow.TerminalToolWindowTabsManager;
 import com.intellij.ui.AnimatedIcon;
 import com.intellij.ui.ClientProperty;
+import com.intellij.ui.ColorUtil;
 import com.intellij.ui.JBColor;
 import com.intellij.ui.PopupHandler;
 import com.intellij.ui.ScrollPaneFactory;
@@ -61,19 +64,27 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 
 /** Tool window "airhc": herdr-core terminals as an Air-like session list, each opened as an editor tab. */
 public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
   private static final String ALL = "hc.allProjects", MUTE = "airhc.mute";
   // ponytail: Linux desktop sounds played with paplay; make these settings when another OS or other sounds are needed.
-  private static final String SOUNDS = "/usr/share/sounds/freedesktop/stereo/";
+  // Per kind: the first file that exists. Ocean (KDE) is the soft set, freedesktop the fallback.
   private static final int VOLUME = 65536 * 40 / 100; // paplay: 65536 is full volume
-  private static final Map<String, String> SOUND_FILES = Map.of("done", "complete.oga", "blocked", "dialog-warning.oga");
+  private static final Map<String, List<String>> SOUND_FILES = Map.of(
+      "done", List.of("/usr/share/sounds/ocean/stereo/completion-success.oga", "/usr/share/sounds/freedesktop/stereo/message.oga"),
+      "blocked", List.of("/usr/share/sounds/ocean/stereo/dialog-question.oga", "/usr/share/sounds/freedesktop/stereo/dialog-information.oga"));
+  private static final Path HERDR_ICONS = Path.of(System.getProperty("user.home"), ".config/herdr-app/icons");
+  private static final Map<String, Optional<Icon>> ICONS = new ConcurrentHashMap<>();
   private static final String LIST_REQUEST = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"terminal.list\",\"params\":{}}\n";
 
-  record Term(String address, String app, String title, String cwd, String status, long activeMs, String parent) {}
+  /** `app` is what the agent calls itself (else the program name); `program` is the foreground process name. */
+  record Term(String address, String app, String program, String title, String cwd, String status, long activeMs, String parent) {}
 
   /**
    * A list row: a group header (String) or a session. `guides` are its tree connectors, one char per
@@ -119,10 +130,11 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     for (var e : obj(JsonParser.parseString(json).getAsJsonObject(), "result").getAsJsonArray("terminals")) {
       var o = e.getAsJsonObject();
       var status = obj(o, "status");
-      var app = str(status, "app").isEmpty() ? str(obj(o, "foreground"), "name") : str(status, "app");
+      var program = str(obj(o, "foreground"), "name");
+      var app = str(status, "app").isEmpty() ? program : str(status, "app");
       var title = !str(o, "name").isEmpty() ? str(o, "name") : !str(o, "title").isEmpty() ? str(o, "title") : app;
       var active = o.get("status_ms") != null && o.get("status_ms").isJsonPrimitive() ? o.get("status_ms").getAsLong() : 0;
-      terms.add(new Term(str(o, "address"), app, title, str(o, "cwd"), str(status, "state"), active, str(o, "parent")));
+      terms.add(new Term(str(o, "address"), app, program, title, str(o, "cwd"), str(status, "state"), active, str(o, "parent")));
     }
     return terms;
   }
@@ -180,6 +192,42 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     if (before == null || before.equals(after)) return null;
     if (after.equals("blocked")) return "blocked";
     return before.equals("working") ? "done" : null;
+  }
+
+  /**
+   * The agent's own icon (Claude, Codex, Grok…), taken from the Herdr app's icon set when it is installed;
+   * otherwise a console for shells and a lightning for agents.
+   */
+  static Icon programIcon(Term t) {
+    for (var name : List.of(t.app(), t.app().replaceFirst("-(code|cli)$", ""), t.program())) {
+      var icon = ICONS.computeIfAbsent(name, AirhcToolWindow::loadIcon);
+      if (icon.isPresent()) return icon.get();
+    }
+    return t.status().isEmpty() ? AllIcons.Debugger.Console : AllIcons.Actions.Lightning;
+  }
+
+  static Optional<Icon> loadIcon(String name) {
+    // The name is reported by the program in the terminal: never let it leave the icons folder.
+    if (!name.matches("[A-Za-z0-9_-]+") || !Files.isRegularFile(HERDR_ICONS.resolve(name + ".svg"))) return Optional.empty();
+    try {
+      // ponytail: the text color is baked in at first load; a theme switch needs an IDE restart to recolor one-color icons.
+      var fg = "#" + ColorUtil.toHex(UIUtil.getLabelForeground());
+      var copy = Path.of(PathManager.getTempPath(), "airhc-icons", name + ".svg");
+      Files.createDirectories(copy.getParent());
+      Files.writeString(copy, normalizeSvg(Files.readString(HERDR_ICONS.resolve(name + ".svg")), fg));
+      return Optional.ofNullable(IconLoader.findIcon(copy.toUri().toURL()));
+    } catch (Exception e) {
+      return Optional.empty();
+    }
+  }
+
+  /** Makes a web-style SVG (1em size, currentColor, or no color at all) a 16px icon drawn in `fg`; colored icons keep their colors. */
+  static String normalizeSvg(String svg, String fg) {
+    int a = svg.indexOf("<svg"), b = svg.indexOf('>', a);
+    var root = svg.substring(a, b).replaceAll("\\s(width|height|style)=\"[^\"]*\"", "");
+    boolean colored = Pattern.compile("#[0-9a-fA-F]{3,8}|rgb\\(|url\\(").matcher(svg).find();
+    if (!colored && !root.contains("fill=")) root += " fill=\"" + fg + "\"";
+    return (svg.substring(0, a) + root + " width=\"16\" height=\"16\"" + svg.substring(b)).replace("currentColor", fg);
   }
 
   static Icon statusIcon(String status) {
@@ -282,7 +330,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
           var fg = UIUtil.getListForeground(selected, focused);
           guide.guides = guides;
           guide.pad = 22;
-          left.setIcon(t.status().isEmpty() ? AllIcons.Debugger.Console : AllIcons.Actions.Lightning);
+          left.setIcon(programIcon(t));
           left.append(t.title(), new SimpleTextAttributes(
               "blocked".equals(t.status()) ? SimpleTextAttributes.STYLE_BOLD : SimpleTextAttributes.STYLE_PLAIN, fg));
           fold.setIcon(!parent ? null : collapsed.contains(t.address()) ? AllIcons.General.ArrowRight : AllIcons.General.ArrowDown);
@@ -398,7 +446,8 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       if (PropertiesComponent.getInstance().getBoolean(MUTE)) return;
       for (var kind : kinds) {
         try {
-          new ProcessBuilder("paplay", "--volume=" + VOLUME, SOUNDS + SOUND_FILES.get(kind)).start();
+          var file = SOUND_FILES.get(kind).stream().filter(f -> Files.exists(Path.of(f))).findFirst();
+          if (file.isPresent()) new ProcessBuilder("paplay", "--volume=" + VOLUME, file.get()).start();
         } catch (Exception ignored) { // no player: stay silent
         }
       }
@@ -456,7 +505,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     void newSession() {
       bg(() -> {
         var o = JsonParser.parseString(hc(null, List.of("run", "--bg", "--json", "--no-parent", "--cwd", String.valueOf(project.getBasePath())))).getAsJsonObject();
-        var t = new Term(str(o, "address"), str(o, "agent"), str(o, "agent"), str(o, "cwd"), "", System.currentTimeMillis(), "");
+        var t = new Term(str(o, "address"), str(o, "agent"), str(o, "agent"), str(o, "agent"), str(o, "cwd"), "", System.currentTimeMillis(), "");
         ApplicationManager.getApplication().invokeLater(() -> open(t));
         refresh();
       });
@@ -519,6 +568,12 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     check(age(now - 5 * 60_000, now).equals("5m") && age(now - 3 * day, now).equals("3d") && age(now - 15 * day, now).equals("2w"), "age");
     check("blocked".equals(sound("working", "blocked")) && "done".equals(sound("working", "idle")) && "done".equals(sound("working", "done"))
         && sound(null, "blocked") == null && sound("idle", "working") == null && sound("blocked", "blocked") == null && sound("done", "idle") == null, "sound");
+    var mono = normalizeSvg("<svg fill=\"currentColor\" height=\"1em\" style=\"flex:none\" viewBox=\"0 0 24 24\" width=\"1em\"><path d=\"M1 1\"/></svg>", "#aabbcc");
+    check(mono.equals("<svg fill=\"#aabbcc\" viewBox=\"0 0 24 24\" width=\"16\" height=\"16\"><path d=\"M1 1\"/></svg>"), mono);
+    var bare = normalizeSvg("<svg viewBox=\"0 0 24 24\"><path d=\"M1 1\"/></svg>", "#aabbcc");
+    check(bare.startsWith("<svg viewBox=\"0 0 24 24\" fill=\"#aabbcc\" width=\"16\""), bare);
+    var color = normalizeSvg("<svg width=\"24\" height=\"24\"><path fill=\"#D97757\"/></svg>", "#aabbcc");
+    check(color.equals("<svg width=\"16\" height=\"16\"><path fill=\"#D97757\"/></svg>"), color);
     System.out.println("self-check ok");
   }
 
