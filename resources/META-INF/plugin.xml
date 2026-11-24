@@ -1,7 +1,7 @@
 <idea-plugin>
   <id>local.airhc</id>
   <name>airhc</name>
-  <version>0.7</version>
+  <version>0.8</version>
   <vendor>local</vendor>
   <description>herdr-core (hc) sessions in an Air-like tool window: titles, statuses, sub-agent tree; each session opens as an editor tab.</description>
   <idea-version since-build="263"/>
@@ -11,6 +11,6 @@
     <module name="intellij.terminal.frontend"/>
   </dependencies>
   <extensions defaultExtensionNs="com.intellij">
-    <toolWindow id="airhc" anchor="left" factoryClass="airhc.AirhcToolWindow" icon="AllIcons.Debugger.Console"/>
+    <toolWindow id="airhc" anchor="left" factoryClass="airhc.AirhcToolWindow" icon="/icons/airhc.svg"/>
   </extensions>
 </idea-plugin>

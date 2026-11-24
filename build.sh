@@ -10,7 +10,7 @@ CP="$IDE/lib/*:$IDE/lib/modules/*:$T/*:$T/modules/*"
 mkdir -p "$OUT"
 C=$(mktemp -d "$OUT/classes-XXXX") # fresh dir per build: no stale classes, nothing deleted
 "$IDE/jbr/bin/javac" -nowarn -Xlint:deprecation -cp "$CP" -d "$C" src/airhc/*.java
-cp -r resources/META-INF "$C/"
+cp -r resources/. "$C/"
 "$IDE/jbr/bin/java" -cp "$C:$CP" airhc.AirhcToolWindow
 (cd "$C" && zip -q -r "$OUT/airhc.jar.new" . && mv "$OUT/airhc.jar.new" "$OUT/airhc.jar")
 echo "$OUT/airhc.jar"
