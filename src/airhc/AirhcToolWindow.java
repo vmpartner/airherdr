@@ -69,6 +69,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
   private static final String ALL = "hc.allProjects", MUTE = "airhc.mute";
   // ponytail: Linux desktop sounds played with paplay; make these settings when another OS or other sounds are needed.
   private static final String SOUNDS = "/usr/share/sounds/freedesktop/stereo/";
+  private static final int VOLUME = 65536 * 40 / 100; // paplay: 65536 is full volume
   private static final Map<String, String> SOUND_FILES = Map.of("done", "complete.oga", "blocked", "dialog-warning.oga");
   private static final String LIST_REQUEST = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"terminal.list\",\"params\":{}}\n";
 
@@ -397,7 +398,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       if (PropertiesComponent.getInstance().getBoolean(MUTE)) return;
       for (var kind : kinds) {
         try {
-          new ProcessBuilder("paplay", SOUNDS + SOUND_FILES.get(kind)).start();
+          new ProcessBuilder("paplay", "--volume=" + VOLUME, SOUNDS + SOUND_FILES.get(kind)).start();
         } catch (Exception ignored) { // no player: stay silent
         }
       }
