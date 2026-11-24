@@ -306,6 +306,9 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
 
       list.getEmptyText().setText("No hc sessions");
       list.setFixedCellHeight(JBUI.scale(28));
+      // Without this JBList repaints a hovered row with a long title at its full width, as an overlay running past
+      // the panel: the chevron, time and status slide away from the right edge and clicks miss the chevron.
+      list.setExpandableItemsEnabled(false);
       ClientProperty.put(list, AnimatedIcon.ANIMATION_IN_RENDERER_ALLOWED, true);
       var row = new JPanel(new BorderLayout());
       var guide = new Guides();
@@ -372,6 +375,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
           }
           var r = (Row) model.get(i);
           list.getCellRenderer().getListCellRendererComponent(list, r, i, false, false);
+          right.invalidate(); // measure this row, not whichever was painted last
           var cell = list.getCellBounds(i, i);
           if (r.parent() && e.getX() >= cell.x + cell.width - right.getPreferredSize().width) {
             if (!collapsed.remove(r.term().address())) collapsed.add(r.term().address());
