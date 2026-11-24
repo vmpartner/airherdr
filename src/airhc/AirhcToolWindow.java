@@ -1,0 +1,484 @@
+package airhc;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import com.intellij.icons.AllIcons;
+import com.intellij.ide.util.PropertiesComponent;
+import com.intellij.openapi.actionSystem.ActionManager;
+import com.intellij.openapi.actionSystem.ActionUpdateThread;
+import com.intellij.openapi.actionSystem.AnActionEvent;
+import com.intellij.openapi.actionSystem.DefaultActionGroup;
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.fileEditor.FileEditorManager;
+import com.intellij.openapi.project.DumbAware;
+import com.intellij.openapi.project.DumbAwareAction;
+import com.intellij.openapi.project.DumbAwareToggleAction;
+import com.intellij.openapi.project.Project;
+import com.intellij.openapi.ui.Messages;
+import com.intellij.openapi.wm.ToolWindow;
+import com.intellij.openapi.wm.ToolWindowFactory;
+import com.intellij.terminal.frontend.editor.TerminalViewVirtualFile;
+import com.intellij.terminal.frontend.toolwindow.TerminalToolWindowTabsManager;
+import com.intellij.ui.AnimatedIcon;
+import com.intellij.ui.ClientProperty;
+import com.intellij.ui.JBColor;
+import com.intellij.ui.PopupHandler;
+import com.intellij.ui.ScrollPaneFactory;
+import com.intellij.ui.SimpleColoredComponent;
+import com.intellij.ui.SimpleTextAttributes;
+import com.intellij.ui.components.JBLabel;
+import com.intellij.ui.components.JBList;
+import com.intellij.util.Alarm;
+import com.intellij.util.ui.EmptyIcon;
+import com.intellij.util.ui.JBUI;
+import com.intellij.util.ui.UIUtil;
+
+import javax.swing.Box;
+import javax.swing.DefaultListModel;
+import javax.swing.Icon;
+import javax.swing.JButton;
+import javax.swing.JComponent;
+import javax.swing.JList;
+import javax.swing.JPanel;
+import javax.swing.KeyStroke;
+import javax.swing.SwingUtilities;
+import java.awt.BorderLayout;
+import java.awt.Dimension;
+import java.awt.Graphics;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+
+/** Tool window "airhc": herdr-core terminals as an Air-like session list, each opened as an editor tab. */
+public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
+  private static final String ALL = "hc.allProjects";
+  private static final String LIST_REQUEST = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"terminal.list\",\"params\":{}}\n";
+
+  record Term(String address, String app, String title, String cwd, String status, long activeMs, String parent) {}
+
+  /**
+   * A list row: a group header (String) or a session. `guides` are its tree connectors, one char per
+   * nesting level ('│' ancestor continues, ' ' ancestor ended, then '├' or '└' for the row itself).
+   */
+  record Row(Term term, String guides, boolean parent) {}
+
+  // ---------- hc ----------
+
+  static String hcPath() {
+    // The IDE's PATH often lacks ~/.local/bin when started from a desktop launcher.
+    var local = Path.of(System.getProperty("user.home"), ".local/bin/hc");
+    return Files.isExecutable(local) ? local.toString() : "hc";
+  }
+
+  static String hc(String stdin, List<String> args) throws Exception {
+    var cmd = new ArrayList<>(List.of(hcPath()));
+    cmd.addAll(args);
+    var p = new ProcessBuilder(cmd).start();
+    try (var in = p.getOutputStream()) {
+      if (stdin != null) in.write(stdin.getBytes(StandardCharsets.UTF_8));
+    }
+    var out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+    var err = new String(p.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
+    if (!p.waitFor(10, TimeUnit.SECONDS)) p.destroyForcibly();
+    else if (p.exitValue() == 0) return out;
+    throw new Exception(err.isBlank() ? out.strip() : err.strip());
+  }
+
+  static String str(JsonObject o, String key) {
+    JsonElement e = o.get(key);
+    return e == null || !e.isJsonPrimitive() ? "" : e.getAsString();
+  }
+
+  static JsonObject obj(JsonObject o, String key) {
+    JsonElement e = o.get(key);
+    return e != null && e.isJsonObject() ? e.getAsJsonObject() : new JsonObject();
+  }
+
+  /** Parses the reply of the API's `terminal.list` (full facts: title, status, times, parent). */
+  static List<Term> parse(String json) {
+    var terms = new ArrayList<Term>();
+    for (var e : obj(JsonParser.parseString(json).getAsJsonObject(), "result").getAsJsonArray("terminals")) {
+      var o = e.getAsJsonObject();
+      var status = obj(o, "status");
+      var app = str(status, "app").isEmpty() ? str(obj(o, "foreground"), "name") : str(status, "app");
+      var title = !str(o, "name").isEmpty() ? str(o, "name") : !str(o, "title").isEmpty() ? str(o, "title") : app;
+      var active = o.get("status_ms") != null && o.get("status_ms").isJsonPrimitive() ? o.get("status_ms").getAsLong() : 0;
+      terms.add(new Term(str(o, "address"), app, title, str(o, "cwd"), str(status, "state"), active, str(o, "parent")));
+    }
+    return terms;
+  }
+
+  // ---------- list rows ----------
+
+  static String group(long ms, long now) {
+    var zone = ZoneId.systemDefault();
+    var day = LocalDate.ofInstant(Instant.ofEpochMilli(ms), zone);
+    var today = LocalDate.ofInstant(Instant.ofEpochMilli(now), zone);
+    return !day.isBefore(today) ? "Today" : day.isAfter(today.minusDays(7)) ? "This week" : "Older";
+  }
+
+  static String age(long ms, long now) {
+    long s = Math.max(0, now - ms) / 1000;
+    return s < 60 ? "now" : s < 3600 ? s / 60 + "m" : s < 86400 ? s / 3600 + "h" : s < 604800 ? s / 86400 + "d" : s / 604800 + "w";
+  }
+
+  /**
+   * Groups by last activity like Air (Today / This week / Older), newest first; sub-agents form a tree
+   * under their parent like in Herdr. `collapsed` holds folded group names and folded parents' addresses.
+   */
+  static List<Object> rows(List<Term> terms, Set<String> collapsed, long now) {
+    var known = new HashSet<String>();
+    for (var t : terms) known.add(t.address());
+    var children = new HashMap<String, List<Term>>();
+    var tops = new ArrayList<Term>();
+    for (var t : terms) {
+      if (known.contains(t.parent())) children.computeIfAbsent(t.parent(), k -> new ArrayList<>()).add(t);
+      else tops.add(t);
+    }
+    tops.sort(Comparator.comparingLong(Term::activeMs).reversed());
+    var rows = new ArrayList<Object>();
+    for (var g : List.of("Today", "This week", "Older")) {
+      var mine = tops.stream().filter(t -> group(t.activeMs(), now).equals(g)).toList();
+      if (mine.isEmpty()) continue;
+      rows.add(g);
+      if (!collapsed.contains(g)) for (var t : mine) addNested(rows, t, "", "", children, collapsed);
+    }
+    return rows;
+  }
+
+  static void addNested(List<Object> rows, Term t, String guides, String below, Map<String, List<Term>> children, Set<String> collapsed) {
+    var kids = children.getOrDefault(t.address(), List.of());
+    rows.add(new Row(t, guides, !kids.isEmpty()));
+    if (collapsed.contains(t.address())) return;
+    for (int i = 0; i < kids.size(); i++) {
+      boolean last = i == kids.size() - 1;
+      addNested(rows, kids.get(i), below + (last ? "└" : "├"), below + (last ? " " : "│"), children, collapsed);
+    }
+  }
+
+  static Icon statusIcon(String status) {
+    return switch (status) {
+      case "working" -> AnimatedIcon.Default.INSTANCE;
+      case "blocked" -> AllIcons.General.Warning;
+      case "done" -> AllIcons.RunConfigurations.TestPassed;
+      case "idle" -> AllIcons.RunConfigurations.TestNotRan;
+      default -> EmptyIcon.ICON_16;
+    };
+  }
+
+  /** Paints a row's tree connectors; blank indent for top-level rows and headers. */
+  static final class Guides extends JComponent {
+    String guides = "";
+    int pad = 22;
+
+    @Override
+    public Dimension getPreferredSize() {
+      return new Dimension(JBUI.scale(pad + 16 * guides.length()), 0);
+    }
+
+    @Override
+    protected void paintComponent(Graphics g) {
+      g.setColor(JBColor.border());
+      int h = getHeight();
+      for (int i = 0; i < guides.length(); i++) {
+        int x = JBUI.scale(pad + 16 * i + 8);
+        char c = guides.charAt(i);
+        if (c == '│' || c == '├') g.drawLine(x, 0, x, h);
+        if (c == '└') g.drawLine(x, 0, x, h / 2);
+        if (c == '├' || c == '└') g.drawLine(x, h / 2, x + JBUI.scale(10), h / 2);
+      }
+    }
+  }
+
+  // ---------- UI ----------
+
+  @Override
+  public void createToolWindowContent(Project project, ToolWindow toolWindow) {
+    var panel = new Sessions(project, toolWindow);
+    toolWindow.getContentManager().addContent(toolWindow.getContentManager().getFactory().createContent(panel, "", false));
+  }
+
+  static final class Sessions extends JPanel {
+    final Project project;
+    final PropertiesComponent props;
+    final DefaultListModel<Object> model = new DefaultListModel<>();
+    final JBList<Object> list = new JBList<>(model);
+    final Set<String> collapsed = new HashSet<>();
+    final Map<String, TerminalViewVirtualFile> tabs = new HashMap<>();
+    volatile List<Term> terms = List.of();
+
+    Sessions(Project project, ToolWindow toolWindow) {
+      super(new BorderLayout());
+      this.project = project;
+      this.props = PropertiesComponent.getInstance(project);
+
+      var newSession = new JButton("New Session", AllIcons.General.Add);
+      newSession.addActionListener(e -> newSession());
+      var toolbar = ActionManager.getInstance().createActionToolbar("hc", new DefaultActionGroup(
+          new DumbAwareToggleAction("All Projects", "Show sessions outside this project", AllIcons.General.Filter) {
+            @Override
+            public boolean isSelected(AnActionEvent e) {
+              return props.getBoolean(ALL);
+            }
+
+            @Override
+            public void setSelected(AnActionEvent e, boolean state) {
+              props.setValue(ALL, state);
+              render();
+            }
+
+            @Override
+            public ActionUpdateThread getActionUpdateThread() {
+              return ActionUpdateThread.BGT;
+            }
+          }), true);
+      toolbar.setTargetComponent(list);
+      var top = new JPanel(new BorderLayout());
+      top.setBorder(JBUI.Borders.empty(6, 8));
+      top.add(newSession, BorderLayout.WEST);
+      top.add(toolbar.getComponent(), BorderLayout.EAST);
+      add(top, BorderLayout.NORTH);
+      add(ScrollPaneFactory.createScrollPane(list, true), BorderLayout.CENTER);
+
+      list.getEmptyText().setText("No hc sessions");
+      list.setFixedCellHeight(JBUI.scale(28));
+      ClientProperty.put(list, AnimatedIcon.ANIMATION_IN_RENDERER_ALLOWED, true);
+      var row = new JPanel(new BorderLayout());
+      var guide = new Guides();
+      var left = new SimpleColoredComponent();
+      var fold = new JBLabel();
+      var time = new JBLabel();
+      var status = new JBLabel();
+      var right = Box.createHorizontalBox();
+      left.setOpaque(false);
+      left.setIpad(JBUI.emptyInsets());
+      time.setBorder(JBUI.Borders.empty(0, 6));
+      right.setBorder(JBUI.Borders.emptyRight(10));
+      right.add(fold);
+      right.add(time);
+      right.add(status);
+      row.add(guide, BorderLayout.WEST);
+      row.add(left, BorderLayout.CENTER);
+      row.add(right, BorderLayout.EAST);
+      list.setCellRenderer((l, value, index, selected, focused) -> {
+        left.clear();
+        if (value instanceof Row(Term t, String guides, boolean parent)) {
+          var fg = UIUtil.getListForeground(selected, focused);
+          guide.guides = guides;
+          guide.pad = 22;
+          left.setIcon(t.status().isEmpty() ? AllIcons.Debugger.Console : AllIcons.Actions.Lightning);
+          left.append(t.title(), new SimpleTextAttributes(
+              "blocked".equals(t.status()) ? SimpleTextAttributes.STYLE_BOLD : SimpleTextAttributes.STYLE_PLAIN, fg));
+          fold.setIcon(!parent ? null : collapsed.contains(t.address()) ? AllIcons.General.ArrowRight : AllIcons.General.ArrowDown);
+          time.setText(guides.isEmpty() ? age(t.activeMs(), System.currentTimeMillis()) : "");
+          time.setForeground(selected ? fg : UIUtil.getContextHelpForeground());
+          status.setIcon(statusIcon(t.status()));
+          row.setBackground(UIUtil.getListBackground(selected, focused));
+          row.setToolTipText(t.app() + (t.status().isEmpty() ? "" : " · " + t.status()) + " · " + t.address() + " · " + t.cwd());
+        } else {
+          guide.guides = "";
+          guide.pad = 6;
+          left.setIcon(collapsed.contains(value) ? AllIcons.General.ArrowRight : AllIcons.General.ArrowDown);
+          left.append(String.valueOf(value), SimpleTextAttributes.REGULAR_ATTRIBUTES);
+          fold.setIcon(null);
+          time.setText("");
+          status.setIcon(null);
+          row.setBackground(UIUtil.getListBackground());
+          row.setToolTipText(null);
+        }
+        return row;
+      });
+
+      // Like Air: one click opens the session. A click on a group header, or on a parent's right side (chevron), folds it.
+      list.addMouseListener(new MouseAdapter() {
+        @Override
+        public void mousePressed(MouseEvent e) {
+          int i = list.locationToIndex(e.getPoint());
+          if (i >= 0 && list.getCellBounds(i, i).contains(e.getPoint()) && SwingUtilities.isRightMouseButton(e)) list.setSelectedIndex(i);
+        }
+
+        @Override
+        public void mouseClicked(MouseEvent e) {
+          int i = list.locationToIndex(e.getPoint());
+          if (i < 0 || !list.getCellBounds(i, i).contains(e.getPoint()) || !SwingUtilities.isLeftMouseButton(e)) return;
+          if (model.get(i) instanceof String g) {
+            if (!collapsed.remove(g)) collapsed.add(g);
+            render();
+            return;
+          }
+          var r = (Row) model.get(i);
+          list.getCellRenderer().getListCellRendererComponent(list, r, i, false, false);
+          var cell = list.getCellBounds(i, i);
+          if (r.parent() && e.getX() >= cell.x + cell.width - right.getPreferredSize().width) {
+            if (!collapsed.remove(r.term().address())) collapsed.add(r.term().address());
+            render();
+          } else open(r.term());
+        }
+      });
+      list.registerKeyboardAction(e -> {
+        if (selected() != null) open(selected());
+      }, KeyStroke.getKeyStroke("ENTER"), JList.WHEN_FOCUSED);
+      PopupHandler.installPopupMenu(list, new DefaultActionGroup(
+          DumbAwareAction.create("Send Message…", e -> {
+            var t = selected();
+            if (t == null) return;
+            var text = Messages.showMultilineInputDialog(project, "Message to " + t.title(), "Send Message", "", null, null);
+            if (text != null && !text.isBlank()) bg(() -> hc(null, List.of("send", t.address(), text)));
+          }),
+          DumbAwareAction.create("Interrupt", e -> {
+            var t = selected();
+            if (t != null) bg(() -> hc(null, List.of("interrupt", t.address())));
+          }),
+          DumbAwareAction.create("Kill", e -> {
+            var t = selected();
+            if (t == null || Messages.showYesNoDialog(project, "Kill " + t.title() + " (" + t.address() + ")?", "Kill", null) != Messages.YES) return;
+            bg(() -> {
+              hc(null, List.of("kill", t.address()));
+              refresh();
+            });
+          })), "hcSessions");
+
+      // ponytail: 2s poll (one `hc connect` call, ~10ms); switch to `hc events` if statuses must be instant.
+      var alarm = new Alarm(Alarm.ThreadToUse.POOLED_THREAD, toolWindow.getDisposable());
+      alarm.addRequest(new Runnable() {
+        @Override
+        public void run() {
+          if (toolWindow.isVisible()) refresh();
+          alarm.addRequest(this, 2000);
+        }
+      }, 0);
+    }
+
+    Term selected() {
+      return list.getSelectedValue() instanceof Row r ? r.term() : null;
+    }
+
+    /** Background thread: reads terminals from hc. */
+    void refresh() {
+      try {
+        terms = parse(hc(LIST_REQUEST, List.of("connect")));
+      } catch (Exception e) {
+        terms = List.of();
+        ApplicationManager.getApplication().invokeLater(() -> list.getEmptyText().setText("hc: " + e.getMessage()));
+      }
+      render();
+    }
+
+    /** Any thread: applies filter and folding to the last read terminals. */
+    void render() {
+      var base = project.getBasePath();
+      var mine = props.getBoolean(ALL) || base == null ? terms
+          : terms.stream().filter(t -> Path.of(t.cwd()).startsWith(base)).toList();
+      var all = terms;
+      ApplicationManager.getApplication().invokeLater(() -> {
+        // Editor tabs carry the same title as the list, and follow it when the agent renames its session.
+        tabs.values().removeIf(f -> !FileEditorManager.getInstance(project).isFileOpen(f));
+        for (var t : all) if (tabs.containsKey(t.address())) retitle(tabs.get(t.address()), t.title());
+        var rows = rows(mine, collapsed, System.currentTimeMillis());
+        if (rows.equals(Collections.list(model.elements()))) {
+          list.repaint(); // ages tick
+          return;
+        }
+        var was = selected();
+        model.clear();
+        model.addAll(rows);
+        if (was != null) for (int i = 0; i < rows.size(); i++) {
+          if (rows.get(i) instanceof Row r && r.term().address().equals(was.address())) list.setSelectedIndex(i);
+        }
+      });
+    }
+
+    /** Opens the session as an editor tab running `hc attach`; an already open one is focused. */
+    void open(Term t) {
+      var editors = FileEditorManager.getInstance(project);
+      var file = tabs.get(t.address());
+      if (file == null || !editors.isFileOpen(file)) {
+        var tab = TerminalToolWindowTabsManager.getInstance(project).createTabBuilder()
+            .shellCommand(List.of(hcPath(), "attach", t.address()))
+            .workingDirectory(t.cwd())
+            .tabName(t.title())
+            .shouldAddToToolWindow(false)
+            .createTab();
+        file = new TerminalViewVirtualFile(tab);
+        retitle(file, t.title());
+        tabs.put(t.address(), file);
+      }
+      editors.openFile(file, true);
+    }
+
+    /** A user-defined terminal title wins over the program's own, and the terminal editor renames its tab after it. */
+    static void retitle(TerminalViewVirtualFile file, String title) {
+      file.getTab().getView().getTitle().change(state -> {
+        state.setUserDefinedTitle(title);
+        return kotlin.Unit.INSTANCE;
+      });
+    }
+
+    /** A new hc shell in the project folder, opened as an editor tab; the agent is started inside by hand. */
+    void newSession() {
+      bg(() -> {
+        var o = JsonParser.parseString(hc(null, List.of("run", "--bg", "--json", "--no-parent", "--cwd", String.valueOf(project.getBasePath())))).getAsJsonObject();
+        var t = new Term(str(o, "address"), str(o, "agent"), str(o, "agent"), str(o, "cwd"), "", System.currentTimeMillis(), "");
+        ApplicationManager.getApplication().invokeLater(() -> open(t));
+        refresh();
+      });
+    }
+
+    interface Job {
+      void run() throws Exception;
+    }
+
+    void bg(Job job) {
+      ApplicationManager.getApplication().executeOnPooledThread(() -> {
+        try {
+          job.run();
+        } catch (Exception e) {
+          ApplicationManager.getApplication().invokeLater(() -> Messages.showErrorDialog(project, String.valueOf(e.getMessage()), "hc"));
+        }
+      });
+    }
+  }
+
+  /** Self-check, run by build.sh: parsing, grouping, nesting, folding, ages. */
+  public static void main(String[] a) {
+    long now = System.currentTimeMillis(), day = 86_400_000L;
+    var terms = parse("{\"result\":{\"terminals\":["
+        + "{\"address\":\"t1\",\"cwd\":\"/x\",\"foreground\":{\"name\":\"bash\"},\"name\":null,\"title\":\"\",\"status\":null,\"status_ms\":" + (now - 30 * day) + ",\"parent\":null},"
+        + "{\"address\":\"t2\",\"cwd\":\"/x\",\"title\":\"Fix login\",\"status\":{\"app\":\"claude-code\",\"state\":\"blocked\"},\"status_ms\":" + now + ",\"parent\":null},"
+        + "{\"address\":\"t3\",\"cwd\":\"/x\",\"title\":\"helper\",\"status\":null,\"status_ms\":" + (now - 30 * day) + ",\"parent\":\"t2\"},"
+        + "{\"address\":\"t4\",\"cwd\":\"/x\",\"title\":\"sub\",\"status\":null,\"status_ms\":" + now + ",\"parent\":\"t3\"},"
+        + "{\"address\":\"t5\",\"cwd\":\"/x\",\"title\":\"helper2\",\"status\":null,\"status_ms\":" + now + ",\"parent\":\"t2\"}]}}");
+    var t1 = terms.get(0);
+    var t2 = terms.get(1);
+    var t3 = terms.get(2);
+    check(t1.title().equals("bash") && t1.status().isEmpty() && t2.app().equals("claude-code") && t2.status().equals("blocked"), terms);
+    var t4 = terms.get(3);
+    var t5 = terms.get(4);
+    var rows = rows(terms, Set.of(), now);
+    check(rows.equals(List.of("Today", new Row(t2, "", true), new Row(t3, "├", true), new Row(t4, "│└", false),
+        new Row(t5, "└", false), "Older", new Row(t1, "", false))), rows);
+    check(rows(terms, Set.of("Today"), now).equals(List.of("Today", "Older", new Row(t1, "", false))), "fold group");
+    check(rows(terms, Set.of("t2"), now).subList(0, 2).equals(List.of("Today", new Row(t2, "", true))), "fold parent");
+    check(age(now - 5 * 60_000, now).equals("5m") && age(now - 3 * day, now).equals("3d") && age(now - 15 * day, now).equals("2w"), "age");
+    System.out.println("self-check ok");
+  }
+
+  static void check(boolean ok, Object what) {
+    if (!ok) throw new AssertionError(what);
+  }
+}
