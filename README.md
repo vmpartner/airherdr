@@ -1,4 +1,4 @@
-# airhc
+# AirHerdr
 
 Плагин GoLand: сессии herdr-core (`hc`) прямо в IDE. Нечто среднее между
 Herdr и JetBrains Air — управление агентами берётся из `hc`, а git, файлы и
@@ -9,31 +9,50 @@ JetBrains Air нет `hc` — передачи задач, мультиаген�
 
 ## Что умеет
 
-- Панель **airhc** слева, по виду как Agent Sessions в Air: кнопка
-  New Session, список с группами Today / This week / Older, справа время
+- Панель **AirHerdr** слева, по виду как Agent Sessions в Air: кнопка
+  **+term** (значок шелла), список с группами Today / This week / Older, справа время
   с последней активности.
 - В строке — иконка агента (Claude, Codex, Grok…), заголовок сессии (тот,
   что агент ставит терминалу), справа значок статуса (working, blocked,
   done, idle).
 - Суб-агенты показаны деревом под родителем, как в Herdr: с линиями и
   стрелкой у родителя, которая сворачивает его детей (клик по правой
-  части строки родителя).
+  части строки родителя). Свёрнутые группы и родители запоминаются для
+  проекта (`airhc.collapsed`) и переживают перезапуск IDE.
 - Клик по сессии открывает её **вкладкой редактора** (внутри `hc attach`).
-  Вкладка называется так же, как строка в списке, и переименовывается
-  вместе с ней. Повторный клик переключает на уже открытую вкладку.
+  Вкладка называется так же, как строка в списке, с той же иконкой агента,
+  и переименовывается вместе с ней. Повторный клик переключает на уже открытую вкладку.
   Закрытие вкладки только отсоединяет — агент продолжает работать.
-- **New Session** сразу открывает вкладку с новым шеллом `hc` в папке
-  проекта; агента запускаешь в нём сам.
+- **+term** сразу открывает вкладку с новым шеллом `hc` в папке
+  проекта; агента запускаешь в нём сам. То же — **Ctrl+Shift+T** из любого
+  места IDE, в том числе из вкладки сессии (действие `airhc.NewSession`,
+  разрешено в терминале через `allowedActionsProvider`). Клавиша отобрана
+  `replace-all` у Navigate → Test и New Tab терминала; вернуть — Settings →
+  Keymap.
+- **Лаунчеры**: шестерёнка в панели открывает диалог — имя, команда
+  (под полем — примеры для claude, codex и agy, их можно скопировать) и значок из иконок Herdr. **Add**
+  добавляет кнопку рядом с +term: клик открывает новую сессию и
+  набирает в её шелле команду, так что работают алиасы и функции шелла, а
+  шелл остаётся после выхода агента. Правый клик по кнопке — Edit… (тот же диалог, с текущими значениями) и Remove.
+  Лаунчеры общие для всех проектов (`airhc.launchers`, по строке
+  `значок\tимя\tкоманда`).
 - Правый клик: Send Message (`hc send`), Interrupt, Kill.
 - Звуки: когда агент проекта закончил работать и когда он ждёт ответа.
   Кнопка-колокольчик выключает.
 - Фильтр: по умолчанию только сессии текущего проекта, кнопка-воронка
   показывает все.
+- **Stopped Sessions** (кнопка со стрелкой по кругу рядом с воронкой):
+  сессии Claude, которые оборвал перезапуск herdr-core (перезагрузка,
+  OOM). Серые, справа значок перезапуска, время — последняя запись в
+  переписке. Клик открывает новую сессию в той же папке с
+  `claude --resume <id>` и убирает мёртвый терминал (`hc rm`), чтобы в
+  списке осталась одна строка. Включается для каждого проекта отдельно
+  (`airhc.stopped`).
 
 ## Сборка и установка
 
 ```bash
-./build.sh   # → /var/tmp/airhc-build/airhc.jar
+./build.sh   # → /var/tmp/airherdr-build/airherdr.jar
 ```
 
 Settings → Plugins → ⚙ → Install Plugin from Disk → выбрать jar,
@@ -43,7 +62,7 @@ Settings → Plugins → ⚙ → Install Plugin from Disk → выбрать jar
   без скачиваний. Путь к IDE переопределяется: `IDE=... ./build.sh`.
 - Только Java: компилятора Kotlin в IDE нет.
 - Каждая сборка кладёт классы в новую папку
-  `/var/tmp/airhc-build/classes-XXXX` и ничего не удаляет.
+  `/var/tmp/airherdr-build/classes-XXXX` и ничего не удаляет.
 - Перед упаковкой `build.sh` запускает self-check — `main` в
   `AirhcToolWindow` (см. «Проверка»).
 - Версию в `resources/META-INF/plugin.xml` поднимать вручную при каждой
@@ -54,7 +73,7 @@ Settings → Plugins → ⚙ → Install Plugin from Disk → выбрать jar
 | Файл | Что в нём |
 | --- | --- |
 | `src/airhc/AirhcToolWindow.java` | весь плагин, один файл |
-| `resources/META-INF/plugin.xml` | id `local.airhc`, tool window `airhc` слева, зависимости от терминала |
+| `resources/META-INF/plugin.xml` | id `local.airherdr`, tool window `AirHerdr` слева, зависимости от терминала |
 | `resources/icons/airhc.svg`, `airhc_dark.svg` | иконка панели: агент с двумя суб-агентами |
 | `build.sh` | сборка jar и self-check |
 
@@ -62,7 +81,7 @@ Settings → Plugins → ⚙ → Install Plugin from Disk → выбрать jar
 
 Сверху вниз:
 
-- **Константы**: ключи настроек (`hc.allProjects`, `airhc.mute`), громкость
+- **Константы**: ключи настроек (`hc.allProjects`, `airhc.mute`, `airhc.collapsed`, `airhc.launchers`), громкость
   и файлы звуков, папка иконок Herdr.
 - **`Term`** — терминал hc: `address`, `app` (как агент себя называет, иначе
   имя программы), `program` (имя процесса на переднем плане), `title`,
@@ -70,11 +89,20 @@ Settings → Plugins → ⚙ → Install Plugin from Disk → выбрать jar
 - **`Row`** — строка списка: `Term`, `guides` (линии дерева, по символу на
   уровень: `│` предок продолжается, пробел — закончился, затем `├` или `└`),
   `parent` (есть ли дети). Заголовок группы — просто `String`.
+- **`Launcher`** — кнопка-лаунчер: `name`, `icon` (имя иконки Herdr),
+  `command`; `save()`/`load()` — строка для настроек.
 - **hc**: `hcPath()` (сначала `~/.local/bin/hc`: в PATH IDE его часто нет),
   `hc(stdin, args)` — запуск процесса, `parse()` — разбор ответа.
 - **Чистые функции** (покрыты self-check): `group`, `age`, `rows`
   (группировка, сортировка, дерево, сворачивание), `sound` (какой звук
   заслуживает смена статуса), `normalizeSvg`.
+- **Остановленные сессии**: `claudeDir` (папка переписок Claude для
+  `cwd`: каждый не буквенно-цифровой символ пути → `-`), `titles`
+  (заголовок → последняя переписка с ним, по строкам `ai-title` и
+  `custom-title` в `*.jsonl`), `resume` (кэш `TITLES` на папку; папка
+  перечитывается, только если терминал остановлен позже прошлого чтения),
+  `resumable` (остановленные с найденной перепиской получают иконку
+  Claude и её время, остальные отбрасываются).
 - **Иконки**: `programIcon` → `loadIcon`. SVG берутся с диска из
   `~/.config/herdr-app/icons/<имя>.svg` (в плагин не вшиты), приводятся к
   16 px, одноцветные перекрашиваются в цвет текста темы, копия пишется во
@@ -82,14 +110,18 @@ Settings → Plugins → ⚙ → Install Plugin from Disk → выбрать jar
   `app`, `app` без `-code`/`-cli`, `program`. Нет файла — консоль для
   шелла, молния для агента.
 - **`Guides`** — компонент, рисующий линии дерева слева от строки.
+- **`NewSession`** — действие Ctrl+Shift+T: находит панель через
+  `ToolWindowManager` (`getContentManager()` создаёт её, если панель ещё не
+  открывали) и зовёт `newSession()`. Он же `TerminalAllowedActionsProvider`.
 - **`Sessions`** — сама панель:
   - опрос раз в 2 секунды (`Alarm`), идёт и при скрытой панели, иначе
     молчали бы звуки;
   - `refresh()` читает терминалы, `mine()` фильтрует по проекту,
     `notifyChanges()` играет звуки, `render()` обновляет список и
     заголовки вкладок;
-  - `open()` — вкладка редактора, `retitle()` — её название,
-    `newSession()` — новый шелл.
+  - `open()` — вкладка редактора, `retitle()` — её название и иконка (иконку отдаёт `TabIcons`, `fileIconProvider`),
+    `newSession(command)` — новый шелл, команда лаунчера набирается в нём;
+  - `renderLaunchers()` — кнопки лаунчеров, `addLauncher()` — диалог шестерёнки.
 
 ## Как плагин говорит с hc
 
@@ -101,7 +133,14 @@ Settings → Plugins → ⚙ → Install Plugin from Disk → выбрать jar
 - **Новая сессия**: `hc run --bg --json --no-parent --cwd <проект>` без
   команды — шелл. `--no-parent` нужен: без него терминал, запущенный из
   другого hc-терминала, получает его родителем и умирает вместе с ним.
+- **Лаунчер**: то же `hc run`, затем `hc send <адрес> <команда>` — вставка
+  и Enter в шелл (ввод до готовности шелла буферизуется в PTY).
 - **Действия**: `hc send`, `hc interrupt`, `hc kill`.
+- **Остановленные**: при включённой Stopped Sessions — `terminal.list` с
+  `{"all": true}`; из законченных берутся только `reason:
+  "stopped_by_restart"`. Экран таких терминалов после перезапуска пуст,
+  поэтому сессию Claude ищем по заголовку терминала: Claude ставит его
+  равным `aiTitle` переписки.
 
 ## Внутренний API GoLand
 
@@ -129,18 +168,18 @@ FileEditorManager.getInstance(project).openFile(file, true);
 ## Проверка
 
 - **Self-check** (в `build.sh`): разбор ответа hc, группы, дерево,
-  сворачивание, возраст, выбор звука, нормализация SVG.
+  сворачивание, возраст, выбор звука, нормализация SVG, сохранение лаунчера.
 - **Загрузка плагина без открытого IDE** — headless-запуск GoLand в
   песочнице (свои config/system/plugins через `GOLAND_PROPERTIES`), затем в
-  `idea.log` ищем `Loaded custom plugins: airhc`:
+  `idea.log` ищем `Loaded custom plugins: AirHerdr`:
 
   ```bash
-  S=$(mktemp -d /var/tmp/airhc-sandbox-XXXX); mkdir -p $S/{plugins,config,system,log}
-  cp /var/tmp/airhc-build/airhc.jar $S/plugins/
+  S=$(mktemp -d /var/tmp/airherdr-sandbox-XXXX); mkdir -p $S/{plugins,config,system,log}
+  cp /var/tmp/airherdr-build/airherdr.jar $S/plugins/
   printf 'idea.config.path=%s/config\nidea.system.path=%s/system\nidea.plugins.path=%s/plugins\nidea.log.path=%s/log\n' $S $S $S $S > $S/idea.properties
   printf 'package main\n' > $S/x.go
   GOLAND_PROPERTIES=$S/idea.properties ~/.local/share/JetBrains/Toolbox/apps/goland/bin/goland format -allowDefaults $S/x.go
-  grep -i "custom plugins\|airhc" $S/log/idea.log
+  grep -i "custom plugins\|airherdr" $S/log/idea.log
   ```
 
 - **Сам интерфейс** проверяется только вживую: установить jar и
@@ -151,7 +190,7 @@ FileEditorManager.getInstance(project).openFile(file, true);
 
 - **Положение панели** IDE запоминает по id tool window. Чтобы новое
   значение `anchor` сработало у того, кто уже ставил плагин, нужен новый id.
-- **Смена id плагина** (`local.hc` → `local.airhc`): старый плагин надо
+- **Смена id плагина** (`local.hc` → `local.airhc` → `local.airherdr`): старый плагин надо
   удалить руками, иначе будут две панели.
 - **`JBList` и наведение**: по умолчанию строку с длинным текстом он
   перерисовывает во всю ширину поверх панели — правая часть строки
@@ -171,12 +210,18 @@ FileEditorManager.getInstance(project).openFile(file, true);
 - Только GoLand 2026.3+ (сборка 263), только Linux для звуков (`paplay`,
   темы Ocean и freedesktop), только локальные терминалы (машины из
   `hc machine ls` не показываются).
+- Stopped Sessions продолжает только Claude. Остановленные шеллы, codex,
+  agy, opencode и сессии Claude без своего заголовка (терминал назывался
+  «Claude Code») не показываются. `claude --resume` идёт без флагов
+  лаунчера (модель по умолчанию).
 - Сессии, запущенные из плагина, не получают меток `herdr.space` /
   `herdr.tab`, поэтому в окне Herdr не видны (в `hc ls` есть).
 - Иконка показывает программу, а не модель (Opus, Sonnet): `hc` модель не
   знает.
 - Одноцветные иконки перекрашиваются при первой загрузке; после смены
   темы IDE нужен перезапуск.
+- Новый или изменённый лаунчер появляется в других открытых окнах проектов только после
+  перезапуска IDE.
 - Статусы обновляются опросом раз в 2 секунды. Если понадобится мгновенно —
   перейти на `hc events`.
 
@@ -197,11 +242,4 @@ FileEditorManager.getInstance(project).openFile(file, true);
 - Работа идёт в ветке `airhc` репозитория `ai`; в `main` плагина нет.
 - Тег `airhc-0.3-stable` — первая рабочая версия; дальше отдельными
   коммитами звуки, иконки агентов, исправление стрелки, иконка панели.
-- **Эксперимент с эмодзи не закоммичен** и лежит правками в
-  `src/airhc/AirhcToolWindow.java` (константы `STATUS_EMOJI`,
-  `GROUP_EMOJI`, «✨ New Session»). Пользователь, скорее всего, его
-  откатит: `git checkout src/airhc/AirhcToolWindow.java`. Новые правки
-  коммитить отдельно от него (`git stash` → правка → коммит →
-  `git stash pop`).
-- В `git stash` лежит устаревший вариант эмодзи — не нужен.
-- Jar-ы без эмодзи для сравнения: `/var/tmp/airhc-build/airhc-*-no-emoji.jar`.
+- В `git stash` лежит вариант с эмодзи — отклонён: шрифт IDE эмодзи не рисует.

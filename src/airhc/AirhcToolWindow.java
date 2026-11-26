@@ -4,6 +4,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.intellij.icons.AllIcons;
+import com.intellij.ide.FileIconProvider;
 import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.openapi.actionSystem.ActionManager;
 import com.intellij.openapi.actionSystem.ActionUpdateThread;
@@ -12,15 +13,23 @@ import com.intellij.openapi.actionSystem.DefaultActionGroup;
 import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.application.PathManager;
 import com.intellij.openapi.fileEditor.FileEditorManager;
+import com.intellij.openapi.fileEditor.ex.FileEditorManagerEx;
 import com.intellij.openapi.project.DumbAware;
 import com.intellij.openapi.project.DumbAwareAction;
 import com.intellij.openapi.project.DumbAwareToggleAction;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.ui.ComboBox;
+import com.intellij.openapi.ui.DialogWrapper;
 import com.intellij.openapi.ui.Messages;
+import com.intellij.openapi.ui.ValidationInfo;
 import com.intellij.openapi.util.IconLoader;
+import com.intellij.openapi.util.Key;
+import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.openapi.wm.ToolWindowFactory;
+import com.intellij.openapi.wm.ToolWindowManager;
 import com.intellij.terminal.frontend.editor.TerminalViewVirtualFile;
+import com.intellij.terminal.frontend.view.TerminalAllowedActionsProvider;
 import com.intellij.terminal.frontend.toolwindow.TerminalToolWindowTabsManager;
 import com.intellij.ui.AnimatedIcon;
 import com.intellij.ui.ClientProperty;
@@ -29,13 +38,17 @@ import com.intellij.ui.JBColor;
 import com.intellij.ui.PopupHandler;
 import com.intellij.ui.ScrollPaneFactory;
 import com.intellij.ui.SimpleColoredComponent;
+import com.intellij.ui.SimpleListCellRenderer;
 import com.intellij.ui.SimpleTextAttributes;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBList;
+import com.intellij.ui.components.JBTextField;
 import com.intellij.util.Alarm;
 import com.intellij.util.ui.EmptyIcon;
+import com.intellij.util.ui.FormBuilder;
 import com.intellij.util.ui.JBUI;
 import com.intellij.util.ui.UIUtil;
+import com.intellij.util.ui.WrapLayout;
 
 import javax.swing.Box;
 import javax.swing.DefaultListModel;
@@ -48,12 +61,14 @@ import javax.swing.KeyStroke;
 import javax.swing.SwingUtilities;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
+import java.awt.FlowLayout;
 import java.awt.Graphics;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -70,20 +85,28 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
-/** Tool window "airhc": herdr-core terminals as an Air-like session list, each opened as an editor tab. */
+/** Tool window "AirHerdr": herdr-core terminals as an Air-like session list, each opened as an editor tab. */
 public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
-  private static final String ALL = "hc.allProjects", MUTE = "airhc.mute";
+  private static final String ALL = "hc.allProjects", MUTE = "airhc.mute", COLLAPSED = "airhc.collapsed", LAUNCHERS = "airhc.launchers", STOPPED = "airhc.stopped";
+  private static final List<String> GROUPS = List.of("Today", "This week", "Older");
   // ponytail: Linux desktop sounds played with paplay; make these settings when another OS or other sounds are needed.
   // Per kind: the first file that exists. Ocean (KDE) is the soft set, freedesktop the fallback.
   private static final int VOLUME = 65536 * 40 / 100; // paplay: 65536 is full volume
   private static final Map<String, List<String>> SOUND_FILES = Map.of(
       "done", List.of("/usr/share/sounds/ocean/stereo/completion-success.oga", "/usr/share/sounds/freedesktop/stereo/message.oga"),
       "blocked", List.of("/usr/share/sounds/ocean/stereo/dialog-question.oga", "/usr/share/sounds/freedesktop/stereo/dialog-information.oga"));
+  private static final Key<Icon> TAB_ICON = Key.create("airhc.tabIcon");
   private static final Path HERDR_ICONS = Path.of(System.getProperty("user.home"), ".config/herdr-app/icons");
   private static final Map<String, Optional<Icon>> ICONS = new ConcurrentHashMap<>();
   private static final String LIST_REQUEST = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"terminal.list\",\"params\":{}}\n";
+  private static final String LIST_ALL_REQUEST = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"terminal.list\",\"params\":{\"all\":true}}\n";
+  private static final Path CLAUDE_PROJECTS = Path.of(System.getProperty("user.home"), ".claude/projects");
+  private static final Map<Path, Titles> TITLES = new ConcurrentHashMap<>();
 
-  /** `app` is what the agent calls itself (else the program name); `program` is the foreground process name. */
+  /**
+   * `app` is what the agent calls itself (else the program name); `program` is the foreground process name.
+   * `status` is the agent's state, or "stopped" for a terminal a restart of herdr-core (reboot) ended.
+   */
   record Term(String address, String app, String program, String title, String cwd, String status, long activeMs, String parent) {}
 
   /**
@@ -91,6 +114,18 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
    * nesting level ('│' ancestor continues, ' ' ancestor ended, then '├' or '└' for the row itself).
    */
   record Row(Term term, String guides, boolean parent) {}
+
+  /** A toolbar button that opens a new session and types `command` into its shell; `icon` is a Herdr icon name. */
+  record Launcher(String name, String icon, String command) {
+    String save() {
+      return icon + "\t" + name.replace('\t', ' ') + "\t" + command;
+    }
+
+    static Launcher load(String s) {
+      var p = s.split("\t", 3);
+      return new Launcher(p[1], p[0], p[2]);
+    }
+  }
 
   // ---------- hc ----------
 
@@ -124,12 +159,18 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     return e != null && e.isJsonObject() ? e.getAsJsonObject() : new JsonObject();
   }
 
-  /** Parses the reply of the API's `terminal.list` (full facts: title, status, times, parent). */
+  /**
+   * Parses the reply of the API's `terminal.list` (full facts: title, status, times, parent). Of finished terminals
+   * (asked with `all`) only those a restart stopped are kept, as "stopped"; their time is when they were stopped.
+   */
   static List<Term> parse(String json) {
     var terms = new ArrayList<Term>();
     for (var e : obj(JsonParser.parseString(json).getAsJsonObject(), "result").getAsJsonArray("terminals")) {
       var o = e.getAsJsonObject();
-      var status = obj(o, "status");
+      boolean stopped = "finished".equals(str(o, "state"));
+      if (stopped && !"stopped_by_restart".equals(str(o, "reason"))) continue;
+      var status = stopped ? new JsonObject() : obj(o, "status");
+      if (stopped) status.addProperty("state", "stopped");
       var program = str(obj(o, "foreground"), "name");
       var app = str(status, "app").isEmpty() ? program : str(status, "app");
       var title = !str(o, "name").isEmpty() ? str(o, "name") : !str(o, "title").isEmpty() ? str(o, "title") : app;
@@ -137,6 +178,69 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       terms.add(new Term(str(o, "address"), app, program, title, str(o, "cwd"), str(status, "state"), active, str(o, "parent")));
     }
     return terms;
+  }
+
+  // ---------- Claude conversations of stopped terminals ----------
+
+  /** A Claude Code conversation: its id and when its transcript was last written. */
+  record Resume(String id, long ms) {}
+
+  /** A Claude project folder's conversation titles, read at `builtMs`. */
+  record Titles(long builtMs, Map<String, Resume> byTitle) {}
+
+  /** Claude Code keeps a folder's conversations in ~/.claude/projects/<the path with every non-alphanumeric char as '-'>. */
+  static Path claudeDir(Path projects, String cwd) {
+    return projects.resolve(cwd.replaceAll("[^A-Za-z0-9]", "-"));
+  }
+
+  /** Title (ai-title, or custom-title after /rename) → the conversation with it written last. Claude sets the same title on its terminal. */
+  static Map<String, Resume> titles(Path dir) {
+    var byTitle = new HashMap<String, Resume>();
+    List<Path> files;
+    try (var list = Files.list(dir)) {
+      files = list.filter(p -> p.toString().endsWith(".jsonl")).toList();
+    } catch (Exception e) {
+      return byTitle; // no conversations in this folder
+    }
+    for (var f : files) {
+      try (var lines = Files.lines(f)) {
+        long ms = Files.getLastModifiedTime(f).toMillis();
+        lines.filter(l -> l.contains("-title\"")).forEach(l -> {
+          try {
+            var o = JsonParser.parseString(l).getAsJsonObject();
+            var title = switch (str(o, "type")) {
+              case "ai-title" -> str(o, "aiTitle");
+              case "custom-title" -> str(o, "customTitle");
+              default -> "";
+            };
+            if (!title.isEmpty()) byTitle.merge(title, new Resume(str(o, "sessionId"), ms), (a, b) -> a.ms() >= b.ms() ? a : b);
+          } catch (Exception e) { // a line still being written: skip it
+          }
+        });
+      } catch (Exception e) { // an unreadable or vanished transcript: skip it
+      }
+    }
+    return byTitle;
+  }
+
+  /**
+   * The conversation a stopped terminal ran. A folder's titles are read once and again only for a terminal stopped
+   * after that read: a stopped terminal's transcript no longer changes.
+   */
+  static Optional<Resume> resume(Path projects, Term t) {
+    var titles = TITLES.compute(claudeDir(projects, t.cwd()),
+        (dir, old) -> old != null && old.builtMs() >= t.activeMs() ? old : new Titles(System.currentTimeMillis(), titles(dir)));
+    return Optional.ofNullable(titles.byTitle().get(t.title()));
+  }
+
+  /** Stopped terminals that ran a Claude conversation get Claude's icon and the time of its last write; other stopped ones are dropped. */
+  static List<Term> resumable(List<Term> terms, Path projects) {
+    var out = new ArrayList<Term>();
+    for (var t : terms) {
+      if (!t.status().equals("stopped")) out.add(t);
+      else resume(projects, t).ifPresent(r -> out.add(new Term(t.address(), "claude", t.program(), t.title(), t.cwd(), t.status(), r.ms(), t.parent())));
+    }
+    return out;
   }
 
   // ---------- list rows ----------
@@ -157,6 +261,17 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
    * Groups by last activity like Air (Today / This week / Older), newest first; sub-agents form a tree
    * under their parent like in Herdr. `collapsed` holds folded group names and folded parents' addresses.
    */
+  /** Terminals in the project folder plus all their descendants: sub-agents often work elsewhere (/var/tmp worktrees). */
+  static List<Term> inProject(List<Term> terms, String base) {
+    var keep = new HashSet<String>();
+    for (var t : terms) if (Path.of(t.cwd()).startsWith(base)) keep.add(t.address());
+    for (int n = -1; n != keep.size(); ) { // ponytail: O(depth·n), fine for a few hundred terminals
+      n = keep.size();
+      for (var t : terms) if (keep.contains(t.parent())) keep.add(t.address());
+    }
+    return terms.stream().filter(t -> keep.contains(t.address())).toList();
+  }
+
   static List<Object> rows(List<Term> terms, Set<String> collapsed, long now) {
     var known = new HashSet<String>();
     for (var t : terms) known.add(t.address());
@@ -168,7 +283,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     }
     tops.sort(Comparator.comparingLong(Term::activeMs).reversed());
     var rows = new ArrayList<Object>();
-    for (var g : List.of("Today", "This week", "Older")) {
+    for (var g : GROUPS) {
       var mine = tops.stream().filter(t -> group(t.activeMs(), now).equals(g)).toList();
       if (mine.isEmpty()) continue;
       rows.add(g);
@@ -206,6 +321,27 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     return t.status().isEmpty() ? AllIcons.Debugger.Console : AllIcons.Actions.Lightning;
   }
 
+  /** A Herdr icon by name; a console when there is none. */
+  static Icon namedIcon(String name) {
+    return name == null ? AllIcons.Debugger.Console : ICONS.computeIfAbsent(name, AirhcToolWindow::loadIcon).orElse(AllIcons.Debugger.Console);
+  }
+
+  static String[] herdrIcons() {
+    try (var files = Files.list(HERDR_ICONS)) {
+      return files.map(f -> f.getFileName().toString()).filter(n -> n.endsWith(".svg")).map(n -> n.substring(0, n.length() - 4)).sorted().toArray(String[]::new);
+    } catch (Exception e) {
+      return new String[0];
+    }
+  }
+
+  /** Session editor tabs show the agent's icon, as the list does; registered `order="first"` over the terminal's own. */
+  public static final class TabIcons implements FileIconProvider {
+    @Override
+    public Icon getIcon(VirtualFile file, int flags, Project project) {
+      return file.getUserData(TAB_ICON);
+    }
+  }
+
   static Optional<Icon> loadIcon(String name) {
     // The name is reported by the program in the terminal: never let it leave the icons folder.
     if (!name.matches("[A-Za-z0-9_-]+") || !Files.isRegularFile(HERDR_ICONS.resolve(name + ".svg"))) return Optional.empty();
@@ -236,6 +372,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       case "blocked" -> AllIcons.General.Warning;
       case "done" -> AllIcons.RunConfigurations.TestPassed;
       case "idle" -> AllIcons.RunConfigurations.TestNotRan;
+      case "stopped" -> AllIcons.Actions.Restart;
       default -> EmptyIcon.ICON_16;
     };
   }
@@ -272,6 +409,33 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     toolWindow.getContentManager().addContent(toolWindow.getContentManager().getFactory().createContent(panel, "", false));
   }
 
+  /** Ctrl+Shift+T (plugin.xml): New Session from anywhere in the IDE, including a session tab's terminal. */
+  public static final class NewSession extends DumbAwareAction implements TerminalAllowedActionsProvider {
+    @Override
+    public void actionPerformed(AnActionEvent e) {
+      var window = e.getProject() == null ? null : ToolWindowManager.getInstance(e.getProject()).getToolWindow("AirHerdr");
+      // getContentManager() builds the panel if the tool window was never opened
+      var content = window == null ? null : window.getContentManager().getContent(0);
+      if (content != null && content.getComponent() instanceof Sessions s) s.newSession();
+    }
+
+    @Override
+    public void update(AnActionEvent e) {
+      e.getPresentation().setEnabled(e.getProject() != null);
+    }
+
+    @Override
+    public ActionUpdateThread getActionUpdateThread() {
+      return ActionUpdateThread.BGT;
+    }
+
+    /** Without this the terminal of a session tab takes the shortcut for the shell. */
+    @Override
+    public List<String> getActionIds() {
+      return List.of("airhc.NewSession");
+    }
+  }
+
   static final class Sessions extends JPanel {
     final Project project;
     final PropertiesComponent props;
@@ -279,6 +443,8 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     final JBList<Object> list = new JBList<>(model);
     final Set<String> collapsed = new HashSet<>();
     final Map<String, TerminalViewVirtualFile> tabs = new HashMap<>();
+    final JPanel buttons = new JPanel(new WrapLayout(FlowLayout.LEFT, 4, 4));
+    final JButton newSession = new JButton("+term", namedIcon("shell"));
     volatile List<Term> terms = List.of();
     Map<String, String> statuses; // address → status at the previous read, null before the first
 
@@ -286,20 +452,28 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       super(new BorderLayout());
       this.project = project;
       this.props = PropertiesComponent.getInstance(project);
+      var saved = props.getList(COLLAPSED);
+      if (saved != null) collapsed.addAll(saved);
 
-      var newSession = new JButton("New Session", AllIcons.General.Add);
       newSession.addActionListener(e -> newSession());
       var toolbar = ActionManager.getInstance().createActionToolbar("hc", new DefaultActionGroup(
+          DumbAwareAction.create("Add Launcher…", AllIcons.General.Settings, e -> editLauncher(null)),
           toggle("All Projects", "Show sessions outside this project", AllIcons.General.Filter, () -> props.getBoolean(ALL), on -> {
             props.setValue(ALL, on);
             render();
           }),
+          toggle("Stopped Sessions", "Show Claude sessions a restart stopped; a click resumes one", AllIcons.Actions.Restart,
+              () -> props.getBoolean(STOPPED), on -> {
+                props.setValue(STOPPED, on);
+                bg(this::refresh);
+              }),
           toggle("Sounds", "Play a sound when an agent stops or waits for you", AllIcons.Toolwindows.Notifications,
               () -> !PropertiesComponent.getInstance().getBoolean(MUTE), on -> PropertiesComponent.getInstance().setValue(MUTE, !on))), true);
       toolbar.setTargetComponent(list);
       var top = new JPanel(new BorderLayout());
-      top.setBorder(JBUI.Borders.empty(6, 8));
-      top.add(newSession, BorderLayout.WEST);
+      top.setBorder(JBUI.Borders.empty(2, 4));
+      top.add(buttons, BorderLayout.CENTER);
+      renderLaunchers();
       top.add(toolbar.getComponent(), BorderLayout.EAST);
       add(top, BorderLayout.NORTH);
       add(ScrollPaneFactory.createScrollPane(list, true), BorderLayout.CENTER);
@@ -334,8 +508,8 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
           guide.guides = guides;
           guide.pad = 22;
           left.setIcon(programIcon(t));
-          left.append(t.title(), new SimpleTextAttributes(
-              "blocked".equals(t.status()) ? SimpleTextAttributes.STYLE_BOLD : SimpleTextAttributes.STYLE_PLAIN, fg));
+          left.append(t.title(), new SimpleTextAttributes("blocked".equals(t.status()) ? SimpleTextAttributes.STYLE_BOLD : SimpleTextAttributes.STYLE_PLAIN,
+              "stopped".equals(t.status()) && !selected ? UIUtil.getInactiveTextColor() : fg));
           fold.setIcon(!parent ? null : collapsed.contains(t.address()) ? AllIcons.General.ArrowRight : AllIcons.General.ArrowDown);
           time.setText(guides.isEmpty() ? age(t.activeMs(), System.currentTimeMillis()) : "");
           time.setForeground(selected ? fg : UIUtil.getContextHelpForeground());
@@ -369,8 +543,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
           int i = list.locationToIndex(e.getPoint());
           if (i < 0 || !list.getCellBounds(i, i).contains(e.getPoint()) || !SwingUtilities.isLeftMouseButton(e)) return;
           if (model.get(i) instanceof String g) {
-            if (!collapsed.remove(g)) collapsed.add(g);
-            render();
+            fold(g);
             return;
           }
           var r = (Row) model.get(i);
@@ -378,8 +551,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
           right.invalidate(); // measure this row, not whichever was painted last
           var cell = list.getCellBounds(i, i);
           if (r.parent() && e.getX() >= cell.x + cell.width - right.getPreferredSize().width) {
-            if (!collapsed.remove(r.term().address())) collapsed.add(r.term().address());
-            render();
+            fold(r.term().address());
           } else open(r.term());
         }
       });
@@ -417,6 +589,16 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       }, 0);
     }
 
+    /** Folds or unfolds a group or parent and remembers it per project; gone terminals are dropped, groups kept. */
+    void fold(String key) {
+      if (!collapsed.remove(key)) collapsed.add(key);
+      var live = new HashSet<String>();
+      for (var t : terms) live.add(t.address());
+      if (!live.isEmpty()) collapsed.removeIf(k -> !live.contains(k) && !GROUPS.contains(k));
+      props.setList(COLLAPSED, collapsed);
+      render();
+    }
+
     Term selected() {
       return list.getSelectedValue() instanceof Row r ? r.term() : null;
     }
@@ -424,7 +606,9 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     /** Background thread: reads terminals from hc. */
     void refresh() {
       try {
-        terms = parse(hc(LIST_REQUEST, List.of("connect")));
+        boolean stopped = props.getBoolean(STOPPED);
+        var read = parse(hc(stopped ? LIST_ALL_REQUEST : LIST_REQUEST, List.of("connect")));
+        terms = stopped ? resumable(read, CLAUDE_PROJECTS) : read;
       } catch (Exception e) {
         terms = List.of();
         ApplicationManager.getApplication().invokeLater(() -> list.getEmptyText().setText("hc: " + e.getMessage()));
@@ -435,7 +619,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
 
     List<Term> mine() {
       var base = project.getBasePath();
-      return props.getBoolean(ALL) || base == null ? terms : terms.stream().filter(t -> Path.of(t.cwd()).startsWith(base)).toList();
+      return props.getBoolean(ALL) || base == null ? terms : inProject(terms, base);
     }
 
     /** Plays at most one sound per kind for the status changes since the previous read; the first read only records. */
@@ -464,7 +648,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       ApplicationManager.getApplication().invokeLater(() -> {
         // Editor tabs carry the same title as the list, and follow it when the agent renames its session.
         tabs.values().removeIf(f -> !FileEditorManager.getInstance(project).isFileOpen(f));
-        for (var t : all) if (tabs.containsKey(t.address())) retitle(tabs.get(t.address()), t.title());
+        for (var t : all) if (tabs.containsKey(t.address())) retitle(tabs.get(t.address()), t);
         var rows = rows(mine, collapsed, System.currentTimeMillis());
         if (rows.equals(Collections.list(model.elements()))) {
           list.repaint(); // ages tick
@@ -479,8 +663,15 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       });
     }
 
-    /** Opens the session as an editor tab running `hc attach`; an already open one is focused. */
+    /**
+     * Opens the session as an editor tab running `hc attach`; an already open one is focused. A stopped one is resumed
+     * instead: `claude --resume` in a new shell in its folder, and the dead terminal is removed so the list keeps one row.
+     */
     void open(Term t) {
+      if (t.status().equals("stopped")) {
+        resume(CLAUDE_PROJECTS, t).ifPresent(r -> newSession(t.cwd(), "claude --resume " + r.id(), t.address()));
+        return;
+      }
       var editors = FileEditorManager.getInstance(project);
       var file = tabs.get(t.address());
       if (file == null || !editors.isFileOpen(file)) {
@@ -491,28 +682,137 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
             .shouldAddToToolWindow(false)
             .createTab();
         file = new TerminalViewVirtualFile(tab);
-        retitle(file, t.title());
+        retitle(file, t);
         tabs.put(t.address(), file);
       }
       editors.openFile(file, true);
     }
 
-    /** A user-defined terminal title wins over the program's own, and the terminal editor renames its tab after it. */
-    static void retitle(TerminalViewVirtualFile file, String title) {
+    /**
+     * The tab follows its list row. Title: a user-defined one wins over the program's own, and the terminal editor renames
+     * its tab after it. Icon: read by {@link TabIcons}, the tab is redrawn only when it changes (shell → agent).
+     */
+    void retitle(TerminalViewVirtualFile file, Term t) {
       file.getTab().getView().getTitle().change(state -> {
-        state.setUserDefinedTitle(title);
+        state.setUserDefinedTitle(t.title());
         return kotlin.Unit.INSTANCE;
       });
+      var icon = programIcon(t);
+      if (file.getUserData(TAB_ICON) != icon) {
+        file.putUserData(TAB_ICON, icon);
+        FileEditorManagerEx.getInstanceEx(project).updateFilePresentation(file);
+      }
     }
 
-    /** A new hc shell in the project folder, opened as an editor tab; the agent is started inside by hand. */
     void newSession() {
+      newSession(null);
+    }
+
+    /**
+     * A new hc shell in the project folder, opened as an editor tab. A launcher's `command` is typed into it, so the
+     * shell's aliases and functions work and the shell stays when the agent exits; without one the agent is started by hand.
+     */
+    void newSession(String command) {
+      newSession(project.getBasePath(), command, null);
+    }
+
+    /** The same in `cwd`; `replaces` is a stopped terminal to remove once the new one is running. */
+    void newSession(String cwd, String command, String replaces) {
       bg(() -> {
-        var o = JsonParser.parseString(hc(null, List.of("run", "--bg", "--json", "--no-parent", "--cwd", String.valueOf(project.getBasePath())))).getAsJsonObject();
+        var o = JsonParser.parseString(hc(null, List.of("run", "--bg", "--json", "--no-parent", "--cwd", String.valueOf(cwd)))).getAsJsonObject();
+        if (command != null) hc(null, List.of("send", str(o, "address"), command));
+        if (replaces != null) hc(null, List.of("rm", replaces));
         var t = new Term(str(o, "address"), str(o, "agent"), str(o, "agent"), str(o, "agent"), str(o, "cwd"), "", System.currentTimeMillis(), "");
         ApplicationManager.getApplication().invokeLater(() -> open(t));
         refresh();
       });
+    }
+
+    // ponytail: launchers are app-wide, but another open project window shows a new one only after an IDE restart.
+    static List<Launcher> launchers() {
+      var saved = PropertiesComponent.getInstance().getList(LAUNCHERS);
+      return saved == null ? List.of() : saved.stream().map(Launcher::load).toList();
+    }
+
+    void saveLaunchers(List<Launcher> all) {
+      PropertiesComponent.getInstance().setList(LAUNCHERS, all.stream().map(Launcher::save).toList());
+      renderLaunchers();
+    }
+
+    /** +term, then a button per launcher; right-click edits or removes one. */
+    void renderLaunchers() {
+      buttons.removeAll();
+      buttons.add(newSession);
+      for (var l : launchers()) {
+        var b = new JButton(l.name(), namedIcon(l.icon()));
+        b.setToolTipText(l.command());
+        b.addActionListener(e -> newSession(l.command()));
+        PopupHandler.installPopupMenu(b, new DefaultActionGroup(DumbAwareAction.create("Edit " + l.name() + "…", e -> editLauncher(l)), DumbAwareAction.create("Remove " + l.name(), e -> {
+          var all = new ArrayList<>(launchers());
+          all.remove(l);
+          saveLaunchers(all);
+        })), "airhcLauncher");
+        buttons.add(b);
+      }
+      buttons.revalidate();
+      buttons.repaint();
+    }
+
+    /** Name, command (`claude --model fable`) and icon of a launcher button: a new one from the gear (old == null), or old edited in place. */
+    void editLauncher(Launcher old) {
+      var name = new JBTextField(old == null ? "" : old.name());
+      var command = new JBTextField(old == null ? "" : old.command());
+      var icon = new ComboBox<>(herdrIcons());
+      if (old != null) icon.setSelectedItem(old.icon());
+      icon.setRenderer(new SimpleListCellRenderer<String>() {
+        @Override
+        public void customize(JList<? extends String> list, String value, int index, boolean selected, boolean focused) {
+          setText(value);
+          setIcon(namedIcon(value));
+        }
+      });
+      // Typed into the session's shell, so any flags work; selectable, to copy one into Command.
+      var hint = new JBLabel("<html>claude --model fable --effort high<br>"
+          + "codex -m gpt-6.2-sol -c model_reasoning_effort=high<br>"
+          + "agy --model gemini-4-neon --effort high (model without its -high suffix: <code>agy models</code>)</html>",
+          UIUtil.ComponentStyle.SMALL, UIUtil.FontColor.BRIGHTER);
+      hint.setCopyable(true);
+      var form = FormBuilder.createFormBuilder()
+          .addLabeledComponent("Name:", name)
+          .addLabeledComponent("Command:", command)
+          .addComponentToRightColumn(hint)
+          .addLabeledComponent("Icon:", icon)
+          .getPanel();
+      var dialog = new DialogWrapper(project) {
+        {
+          setTitle(old == null ? "New Launcher" : "Edit Launcher");
+          setOKButtonText(old == null ? "Add" : "Save");
+          init();
+        }
+
+        @Override
+        protected JComponent createCenterPanel() {
+          return form;
+        }
+
+        @Override
+        public JComponent getPreferredFocusedComponent() {
+          return name;
+        }
+
+        @Override
+        protected ValidationInfo doValidate() {
+          return name.getText().isBlank() ? new ValidationInfo("Enter a name", name)
+              : command.getText().isBlank() ? new ValidationInfo("Enter a command", command) : null;
+        }
+      };
+      if (!dialog.showAndGet()) return;
+      var all = new ArrayList<>(launchers());
+      var l = new Launcher(name.getText().strip(), String.valueOf(icon.getSelectedItem()), command.getText().strip());
+      int i = all.indexOf(old);
+      if (i >= 0) all.set(i, l);
+      else all.add(l); // new, or old already removed elsewhere
+      saveLaunchers(all);
     }
 
     static DumbAwareToggleAction toggle(String text, String description, Icon icon, java.util.function.BooleanSupplier get, java.util.function.Consumer<Boolean> set) {
@@ -567,6 +867,11 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     var rows = rows(terms, Set.of(), now);
     check(rows.equals(List.of("Today", new Row(t2, "", true), new Row(t3, "├", true), new Row(t4, "│└", false),
         new Row(t5, "└", false), "Older", new Row(t1, "", false))), rows);
+    var away = parse("{\"result\":{\"terminals\":["
+        + "{\"address\":\"t6\",\"cwd\":\"/var/tmp/w\",\"parent\":\"t4\"},{\"address\":\"t7\",\"cwd\":\"/y\",\"parent\":null}]}}");
+    var all = new ArrayList<>(terms);
+    all.addAll(away);
+    check(inProject(all, "/x").equals(new ArrayList<>(List.of(t1, t2, t3, t4, t5, away.get(0)))), "project keeps sub-agents outside it");
     check(rows(terms, Set.of("Today"), now).equals(List.of("Today", "Older", new Row(t1, "", false))), "fold group");
     check(rows(terms, Set.of("t2"), now).subList(0, 2).equals(List.of("Today", new Row(t2, "", true))), "fold parent");
     check(age(now - 5 * 60_000, now).equals("5m") && age(now - 3 * day, now).equals("3d") && age(now - 15 * day, now).equals("2w"), "age");
@@ -578,6 +883,28 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     check(bare.startsWith("<svg viewBox=\"0 0 24 24\" fill=\"#aabbcc\" width=\"16\""), bare);
     var color = normalizeSvg("<svg width=\"24\" height=\"24\"><path fill=\"#D97757\"/></svg>", "#aabbcc");
     check(color.equals("<svg width=\"16\" height=\"16\"><path fill=\"#D97757\"/></svg>"), color);
+    var l = new Launcher("Fable\tx", "claude", "claude --model fable\t'a b'");
+    check(Launcher.load(l.save()).equals(new Launcher("Fable x", "claude", l.command())), l.save());
+
+    var listed = parse("{\"result\":{\"terminals\":["
+        + "{\"address\":\"t8\",\"cwd\":\"/x\",\"title\":\"Fix login\",\"state\":\"finished\",\"reason\":\"stopped_by_restart\",\"status\":null,\"status_ms\":" + (now - day) + "},"
+        + "{\"address\":\"t9\",\"cwd\":\"/x\",\"title\":\"gone\",\"state\":\"finished\",\"reason\":\"killed\",\"status_ms\":" + now + "},"
+        + "{\"address\":\"t10\",\"cwd\":\"/x\",\"title\":\"no transcript\",\"state\":\"finished\",\"reason\":\"stopped_by_restart\",\"status_ms\":" + now + "}]}}");
+    check(listed.size() == 2 && listed.get(0).status().equals("stopped") && listed.get(1).address().equals("t10"), listed);
+    check(claudeDir(Path.of("/p"), "/home/u/_mskr/a.b").equals(Path.of("/p/-home-u--mskr-a-b")), "claude dir");
+    try {
+      var projects = Files.createTempDirectory(Path.of("/var/tmp"), "airhc-check-"); // ponytail: left to /var/tmp's own cleanup
+      var dir = Files.createDirectories(claudeDir(projects, "/x"));
+      var older = Files.writeString(dir.resolve("old.jsonl"), "{\"type\":\"ai-title\",\"aiTitle\":\"Fix login\",\"sessionId\":\"old\"}\n");
+      var newer = Files.writeString(dir.resolve("new.jsonl"), "{\"type\":\"user\"}\n{\"type\":\"custom-title\",\"customTitle\":\"Fix login\",\"sessionId\":\"new\"}\n{\"type\":\"ai-title\",\"aiT");
+      Files.setLastModifiedTime(older, FileTime.fromMillis(now - 3 * day));
+      Files.setLastModifiedTime(newer, FileTime.fromMillis(now - 2 * day));
+      var res = resumable(List.of(t1, listed.get(0), listed.get(1)), projects);
+      check(res.size() == 2 && res.get(0) == t1 && res.get(1).app().equals("claude") && res.get(1).activeMs() == now - 2 * day, res);
+      check(resume(projects, res.get(1)).map(Resume::id).orElse("").equals("new"), "resume picks the transcript written last");
+    } catch (java.io.IOException e) {
+      throw new AssertionError(e);
+    }
     System.out.println("self-check ok");
   }
 
