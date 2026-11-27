@@ -4,19 +4,27 @@
   <version>0.27</version>
   <vendor url="https://github.com/vmpartner/airherdr" email="vmpartner@gmail.com">vitams</vendor>
   <description><![CDATA[
-<p>Agent sessions from <a href="https://herdr.dev">herdr-core</a> (<code>hc</code>) in an IDE tool window:
-titles, statuses (working, blocked, done, idle) and the sub-agent tree.
-Agents and long-lived terminals come from <code>hc</code>; git, files and the editor stay with the IDE.</p>
+<p><b>Your AI coding agents, right in the IDE.</b>
+AirHerdr lists every <a href="https://herdr.dev">herdr</a> agent session (Claude Code, Codex and others)
+in a side panel and opens each one as an editor tab. Agents keep running in herdr;
+git, files and the editor stay with the IDE.</p>
+
+<h3>Features</h3>
 <ul>
-  <li>Click a session to open it as an editor tab. Closing the tab only detaches; the agent keeps running.</li>
-  <li><b>terminal</b> button or <b>Ctrl+Shift+T</b> opens a new <code>hc</code> shell in the project folder.</li>
-  <li>Launcher buttons start a session and run a command in it (<code>claude</code>, <code>codex</code>, …).</li>
-  <li>Sessions survive a reboot; a Claude session started from a launcher resumes the same conversation.</li>
-  <li>Right-click a session: Send Message, Interrupt, Kill.</li>
-  <li>A sound when an agent finishes or waits for you.</li>
+  <li><b>Live status</b>: see which agent is working, waiting for you or done, and hear when one needs you.</li>
+  <li><b>Sub-agent tree</b>: agents started by other agents are nested under their parent.</li>
+  <li><b>Sessions as tabs</b>: closing a tab leaves the agent running.</li>
+  <li><b>One-click launchers</b>: start your agent in a new session; Ctrl+Shift+T opens a plain shell.</li>
+  <li><b>Survives restarts</b>: sessions come back after a reboot, and Claude Code resumes the same conversation.</li>
 </ul>
-<p><b>Requires</b> <a href="https://herdr.dev">herdr-core</a>: <code>hc</code> in <code>~/.local/bin</code> or on <code>PATH</code>.
-Sounds work on Linux only. Source and docs: <a href="https://github.com/vmpartner/airherdr">GitHub</a>.</p>
+
+<h3>Requirements</h3>
+<ul>
+  <li><a href="https://herdr.dev">herdr-core</a> installed (the <code>hc</code> command).</li>
+  <li>Sound notifications work on Linux only.</li>
+</ul>
+
+<p><a href="https://github.com/vmpartner/airherdr">Source code and documentation</a></p>
 ]]></description>
   <idea-version since-build="263"/>
   <depends>com.intellij.modules.platform</depends>
