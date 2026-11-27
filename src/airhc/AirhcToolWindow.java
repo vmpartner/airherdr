@@ -637,12 +637,17 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       var editors = FileEditorManager.getInstance(project);
       var file = tabs.get(t.address());
       if (file == null || !editors.isFileOpen(file)) {
-        var tab = TerminalToolWindowTabsManager.getInstance(project).createTabBuilder()
+        // Like the IDE's Move to Editor: create in the terminal tool window, then detach. shouldAddToToolWindow(false)
+        // would skip that step but is Internal API, which Marketplace rejects.
+        var tabsManager = TerminalToolWindowTabsManager.getInstance(project);
+        var tab = tabsManager.createTabBuilder()
             .shellCommand(List.of(hcPath(), "attach", t.address()))
             .workingDirectory(t.cwd())
             .tabName(t.title())
-            .shouldAddToToolWindow(false)
+            .requestFocus(false)
+            .restoreOnProjectReopen(false)
             .createTab();
+        tabsManager.detachTab(tab);
         file = new TerminalViewVirtualFile(tab);
         retitle(file, t);
         tabs.put(t.address(), file);

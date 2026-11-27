@@ -1,7 +1,7 @@
 <idea-plugin>
   <id>com.github.vmpartner.airherdr</id>
   <name>AirHerdr</name>
-  <version>0.26</version>
+  <version>0.27</version>
   <vendor url="https://github.com/vmpartner/airherdr" email="vmpartner@gmail.com">vitams</vendor>
   <description><![CDATA[
 <p>Agent sessions from <a href="https://herdr.dev">herdr-core</a> (<code>hc</code>) in an IDE tool window:

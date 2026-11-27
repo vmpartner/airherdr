@@ -195,17 +195,24 @@ Settings → Plugins → ⚙ → Install Plugin from Disk → выбрать jar
 терминал в редактор (действие Move to Editor):
 
 ```java
-var tab = TerminalToolWindowTabsManager.getInstance(project).createTabBuilder()
+var tabsManager = TerminalToolWindowTabsManager.getInstance(project);
+var tab = tabsManager.createTabBuilder()
     .shellCommand(...).workingDirectory(...).tabName(...)
-    .shouldAddToToolWindow(false).createTab();
+    .requestFocus(false).restoreOnProjectReopen(false).createTab();
+tabsManager.detachTab(tab);
 var file = new TerminalViewVirtualFile(tab);
 FileEditorManager.getInstance(project).openFile(file, true);
 ```
 
 - Классы живут в модуле `intellij.terminal.frontend` плагина терминала,
   поэтому в `plugin.xml` стоит `<module name="intellij.terminal.frontend"/>`.
-  API помечен Experimental/внутренний: после обновления GoLand может
-  потребовать правки.
+  API помечен Experimental: после обновления GoLand может потребовать правки.
+- **Internal API нельзя** — Marketplace отклоняет. До 0.27 вкладка создавалась
+  через `shouldAddToToolWindow(false)` (Internal) и Plugin Verifier это
+  поймал; теперь вкладка создаётся в окне Terminal и сразу отсоединяется
+  `detachTab`, как в Move to Editor. Внутренние методы билдера:
+  `shouldAddToToolWindow`, `userDefinedName`, `emulatorType`,
+  `pendingContent`, `sourceNavigationProjectResolver`, `startupFusInfo`.
 - Название вкладки: `tab.getView().getTitle().change(...)` с
   `setUserDefinedTitle` — редактор сам переименовывает вкладку вслед за
   заголовком терминала.
