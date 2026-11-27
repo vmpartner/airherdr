@@ -80,6 +80,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -165,6 +166,35 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       terms.add(new Term(str(o, "address"), app, program, title, str(o, "cwd"), str(status, "state"), active, str(o, "parent")));
     }
     return terms;
+  }
+
+  // ---------- resume after a restart ----------
+
+  /** Label on a session a Claude launcher started: "<its shell's pid> <the command that resumes its conversation>". */
+  static final String RESUME = "airhc.resume";
+
+  /** A kept terminal in the project whose Claude a restart lost: herdr-core put a new shell (`pid`) in its place. */
+  record Lost(String address, String pid, String command) {}
+
+  /** A launcher that starts a fresh Claude conversation: it gets an id up front, so a restart can resume exactly that one. */
+  static boolean newClaude(String command) {
+    return command.matches("claude(\\s.*)?") && !command.matches(".*\\s(-c|-r|--continue|--resume|--session-id)([\\s=].*)?");
+  }
+
+  /**
+   * Terminals in `base` whose shell is not the one their label recorded. A user's /exit leaves the same shell, so only
+   * a restart (reboot, core crash) shows up here.
+   */
+  static List<Lost> lost(String json, String base) {
+    var out = new ArrayList<Lost>();
+    for (var e : obj(JsonParser.parseString(json).getAsJsonObject(), "result").getAsJsonArray("terminals")) {
+      var o = e.getAsJsonObject();
+      var label = str(obj(o, "labels"), RESUME).split(" ", 2);
+      var pid = str(o, "pid");
+      if (label.length == 2 && !label[0].isEmpty() && !pid.isEmpty() && !pid.equals(label[0]) && Path.of(str(o, "cwd")).startsWith(base))
+        out.add(new Lost(str(o, "address"), pid, label[1]));
+    }
+    return out;
   }
 
   // ---------- list rows ----------
@@ -330,6 +360,20 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
   public void createToolWindowContent(Project project, ToolWindow toolWindow) {
     var panel = new Sessions(project, toolWindow);
     toolWindow.getContentManager().addContent(toolWindow.getContentManager().getFactory().createContent(panel, "", false));
+    // pale version next to "AirHerdr" in the header (a content name would look like a tab button)
+    var plugin = com.intellij.ide.plugins.PluginManager.getPluginByClass(AirhcToolWindow.class);
+    if (plugin != null && toolWindow instanceof com.intellij.openapi.wm.ex.ToolWindowEx ex) ex.setTabActions(new Version("v" + plugin.getVersion()));
+  }
+
+  static final class Version extends DumbAwareAction implements com.intellij.openapi.actionSystem.ex.CustomComponentAction {
+    final String text;
+    Version(String text) { this.text = text; }
+    @Override public void actionPerformed(AnActionEvent e) {}
+    @Override public JComponent createCustomComponent(com.intellij.openapi.actionSystem.Presentation p, String place) {
+      var label = new javax.swing.JLabel(text);
+      label.setForeground(UIUtil.getContextHelpForeground());
+      return label;
+    }
   }
 
   /** Ctrl+Shift+T (plugin.xml): New Session from anywhere in the IDE, including a session tab's terminal. */
@@ -526,7 +570,14 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     /** Background thread: reads terminals from hc. */
     void refresh() {
       try {
-        terms = parse(hc(LIST_REQUEST, List.of("connect")));
+        var json = hc(LIST_REQUEST, List.of("connect"));
+        terms = parse(json);
+        if (project.getBasePath() != null) for (var l : lost(json, project.getBasePath())) {
+          try {
+            resume(l);
+          } catch (Exception e) { // the list must not go empty over one terminal; a label that didn't move is retried next poll
+          }
+        }
       } catch (Exception e) {
         terms = List.of();
         ApplicationManager.getApplication().invokeLater(() -> list.getEmptyText().setText("hc: " + e.getMessage()));
@@ -625,12 +676,31 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
      */
     void newSession(String command) {
       bg(() -> {
-        var o = JsonParser.parseString(hc(null, List.of("run", "--bg", "--json", "--no-parent", "--cwd", String.valueOf(project.getBasePath())))).getAsJsonObject();
-        if (command != null) hc(null, List.of("send", str(o, "address"), command));
+        // --keep: after a restart herdr-core puts a shell back in its place (same address and labels) instead of dropping it.
+        var o = JsonParser.parseString(hc(null, List.of("run", "--bg", "--json", "--no-parent", "--keep", "--cwd", String.valueOf(project.getBasePath())))).getAsJsonObject();
+        var typed = command;
+        if (command != null && newClaude(command)) {
+          // `run --bg` answers before the shell exists (pid null); `get` has it.
+          var pid = str(JsonParser.parseString(hc(null, List.of("get", str(o, "address"), "--json"))).getAsJsonObject(), "pid");
+          var id = UUID.randomUUID();
+          if (!pid.isEmpty()) hc(null, List.of("label", str(o, "address"), RESUME + "=" + pid + " " + command + " --resume " + id));
+          typed = command + " --session-id " + id;
+        }
+        if (typed != null) hc(null, List.of("send", str(o, "address"), typed));
         var t = new Term(str(o, "address"), str(o, "agent"), str(o, "agent"), str(o, "agent"), str(o, "cwd"), "", System.currentTimeMillis(), "");
         ApplicationManager.getApplication().invokeLater(() -> open(t));
         refresh();
       });
+    }
+
+    /**
+     * Resumes a Claude conversation a restart cut off, in the shell herdr-core put in its place. The label moves to that
+     * shell first, so the next poll (or another IDE window) doesn't type it again.
+     */
+    // ponytail: a window per project; two open projects nested in one another could both resume the same terminal.
+    void resume(Lost l) throws Exception {
+      hc(null, List.of("label", l.address(), RESUME + "=" + l.pid() + " " + l.command()));
+      hc(null, List.of("send", l.address(), l.command()));
     }
 
     // ponytail: launchers are app-wide, but another open project window shows a new one only after an IDE restart.
@@ -790,6 +860,15 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     check(color.equals("<svg width=\"16\" height=\"16\"><path fill=\"#D97757\"/></svg>"), color);
     var l = new Launcher("Fable\tx", "claude", "claude --model fable\t'a b'");
     check(Launcher.load(l.save()).equals(new Launcher("Fable x", "claude", l.command())), l.save());
+    check(newClaude("claude") && newClaude("claude --model opus") && !newClaude("claude -c") && !newClaude("claude --resume x")
+        && !newClaude("claude --model opus --session-id=x") && !newClaude("codex -m x") && !newClaude("claudex"), "newClaude");
+    var lost = lost("{\"result\":{\"terminals\":["
+        + "{\"address\":\"t1\",\"cwd\":\"/x\",\"pid\":7,\"labels\":{\"airhc.resume\":\"5 claude --model opus --resume u\"}},"   // new shell: resume
+        + "{\"address\":\"t2\",\"cwd\":\"/x\",\"pid\":5,\"labels\":{\"airhc.resume\":\"5 claude --resume v\"}},"             // same shell: /exit, leave it
+        + "{\"address\":\"t3\",\"cwd\":\"/y\",\"pid\":7,\"labels\":{\"airhc.resume\":\"5 claude --resume w\"}},"             // another project
+        + "{\"address\":\"t4\",\"cwd\":\"/x\",\"pid\":null,\"labels\":{\"airhc.resume\":\"5 claude --resume z\"}},"          // no shell yet
+        + "{\"address\":\"t5\",\"cwd\":\"/x\",\"pid\":7,\"labels\":{}}]}}", "/x");
+    check(lost.equals(List.of(new Lost("t1", "7", "claude --model opus --resume u"))), lost);
     System.out.println("self-check ok");
   }
 
