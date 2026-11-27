@@ -68,7 +68,6 @@ import java.awt.event.MouseEvent;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -87,7 +86,7 @@ import java.util.regex.Pattern;
 
 /** Tool window "AirHerdr": herdr-core terminals as an Air-like session list, each opened as an editor tab. */
 public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
-  private static final String ALL = "hc.allProjects", MUTE = "airhc.mute", COLLAPSED = "airhc.collapsed", LAUNCHERS = "airhc.launchers", STOPPED = "airhc.stopped";
+  private static final String ALL = "hc.allProjects", MUTE = "airhc.mute", COLLAPSED = "airhc.collapsed", LAUNCHERS = "airhc.launchers";
   private static final List<String> GROUPS = List.of("Today", "This week", "Older");
   // ponytail: Linux desktop sounds played with paplay; make these settings when another OS or other sounds are needed.
   // Per kind: the first file that exists. Ocean (KDE) is the soft set, freedesktop the fallback.
@@ -99,14 +98,8 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
   private static final Path HERDR_ICONS = Path.of(System.getProperty("user.home"), ".config/herdr-app/icons");
   private static final Map<String, Optional<Icon>> ICONS = new ConcurrentHashMap<>();
   private static final String LIST_REQUEST = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"terminal.list\",\"params\":{}}\n";
-  private static final String LIST_ALL_REQUEST = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"terminal.list\",\"params\":{\"all\":true}}\n";
-  private static final Path CLAUDE_PROJECTS = Path.of(System.getProperty("user.home"), ".claude/projects");
-  private static final Map<Path, Titles> TITLES = new ConcurrentHashMap<>();
 
-  /**
-   * `app` is what the agent calls itself (else the program name); `program` is the foreground process name.
-   * `status` is the agent's state, or "stopped" for a terminal a restart of herdr-core (reboot) ended.
-   */
+  /** `app` is what the agent calls itself (else the program name); `program` is the foreground process name. */
   record Term(String address, String app, String program, String title, String cwd, String status, long activeMs, String parent) {}
 
   /**
@@ -159,18 +152,12 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     return e != null && e.isJsonObject() ? e.getAsJsonObject() : new JsonObject();
   }
 
-  /**
-   * Parses the reply of the API's `terminal.list` (full facts: title, status, times, parent). Of finished terminals
-   * (asked with `all`) only those a restart stopped are kept, as "stopped"; their time is when they were stopped.
-   */
+  /** Parses the reply of the API's `terminal.list` (full facts: title, status, times, parent). */
   static List<Term> parse(String json) {
     var terms = new ArrayList<Term>();
     for (var e : obj(JsonParser.parseString(json).getAsJsonObject(), "result").getAsJsonArray("terminals")) {
       var o = e.getAsJsonObject();
-      boolean stopped = "finished".equals(str(o, "state"));
-      if (stopped && !"stopped_by_restart".equals(str(o, "reason"))) continue;
-      var status = stopped ? new JsonObject() : obj(o, "status");
-      if (stopped) status.addProperty("state", "stopped");
+      var status = obj(o, "status");
       var program = str(obj(o, "foreground"), "name");
       var app = str(status, "app").isEmpty() ? program : str(status, "app");
       var title = !str(o, "name").isEmpty() ? str(o, "name") : !str(o, "title").isEmpty() ? str(o, "title") : app;
@@ -178,69 +165,6 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       terms.add(new Term(str(o, "address"), app, program, title, str(o, "cwd"), str(status, "state"), active, str(o, "parent")));
     }
     return terms;
-  }
-
-  // ---------- Claude conversations of stopped terminals ----------
-
-  /** A Claude Code conversation: its id and when its transcript was last written. */
-  record Resume(String id, long ms) {}
-
-  /** A Claude project folder's conversation titles, read at `builtMs`. */
-  record Titles(long builtMs, Map<String, Resume> byTitle) {}
-
-  /** Claude Code keeps a folder's conversations in ~/.claude/projects/<the path with every non-alphanumeric char as '-'>. */
-  static Path claudeDir(Path projects, String cwd) {
-    return projects.resolve(cwd.replaceAll("[^A-Za-z0-9]", "-"));
-  }
-
-  /** Title (ai-title, or custom-title after /rename) → the conversation with it written last. Claude sets the same title on its terminal. */
-  static Map<String, Resume> titles(Path dir) {
-    var byTitle = new HashMap<String, Resume>();
-    List<Path> files;
-    try (var list = Files.list(dir)) {
-      files = list.filter(p -> p.toString().endsWith(".jsonl")).toList();
-    } catch (Exception e) {
-      return byTitle; // no conversations in this folder
-    }
-    for (var f : files) {
-      try (var lines = Files.lines(f)) {
-        long ms = Files.getLastModifiedTime(f).toMillis();
-        lines.filter(l -> l.contains("-title\"")).forEach(l -> {
-          try {
-            var o = JsonParser.parseString(l).getAsJsonObject();
-            var title = switch (str(o, "type")) {
-              case "ai-title" -> str(o, "aiTitle");
-              case "custom-title" -> str(o, "customTitle");
-              default -> "";
-            };
-            if (!title.isEmpty()) byTitle.merge(title, new Resume(str(o, "sessionId"), ms), (a, b) -> a.ms() >= b.ms() ? a : b);
-          } catch (Exception e) { // a line still being written: skip it
-          }
-        });
-      } catch (Exception e) { // an unreadable or vanished transcript: skip it
-      }
-    }
-    return byTitle;
-  }
-
-  /**
-   * The conversation a stopped terminal ran. A folder's titles are read once and again only for a terminal stopped
-   * after that read: a stopped terminal's transcript no longer changes.
-   */
-  static Optional<Resume> resume(Path projects, Term t) {
-    var titles = TITLES.compute(claudeDir(projects, t.cwd()),
-        (dir, old) -> old != null && old.builtMs() >= t.activeMs() ? old : new Titles(System.currentTimeMillis(), titles(dir)));
-    return Optional.ofNullable(titles.byTitle().get(t.title()));
-  }
-
-  /** Stopped terminals that ran a Claude conversation get Claude's icon and the time of its last write; other stopped ones are dropped. */
-  static List<Term> resumable(List<Term> terms, Path projects) {
-    var out = new ArrayList<Term>();
-    for (var t : terms) {
-      if (!t.status().equals("stopped")) out.add(t);
-      else resume(projects, t).ifPresent(r -> out.add(new Term(t.address(), "claude", t.program(), t.title(), t.cwd(), t.status(), r.ms(), t.parent())));
-    }
-    return out;
   }
 
   // ---------- list rows ----------
@@ -372,7 +296,6 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       case "blocked" -> AllIcons.General.Warning;
       case "done" -> AllIcons.RunConfigurations.TestPassed;
       case "idle" -> AllIcons.RunConfigurations.TestNotRan;
-      case "stopped" -> AllIcons.Actions.Restart;
       default -> EmptyIcon.ICON_16;
     };
   }
@@ -444,7 +367,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     final Set<String> collapsed = new HashSet<>();
     final Map<String, TerminalViewVirtualFile> tabs = new HashMap<>();
     final JPanel buttons = new JPanel(new WrapLayout(FlowLayout.LEFT, 4, 4));
-    final JButton newSession = new JButton("+term", namedIcon("shell"));
+    final JButton newSession = new JButton("terminal",namedIcon("shell"));
     volatile List<Term> terms = List.of();
     Map<String, String> statuses; // address → status at the previous read, null before the first
 
@@ -462,19 +385,17 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
             props.setValue(ALL, on);
             render();
           }),
-          toggle("Stopped Sessions", "Show Claude sessions a restart stopped; a click resumes one", AllIcons.Actions.Restart,
-              () -> props.getBoolean(STOPPED), on -> {
-                props.setValue(STOPPED, on);
-                bg(this::refresh);
-              }),
           toggle("Sounds", "Play a sound when an agent stops or waits for you", AllIcons.Toolwindows.Notifications,
               () -> !PropertiesComponent.getInstance().getBoolean(MUTE), on -> PropertiesComponent.getInstance().setValue(MUTE, !on))), true);
       toolbar.setTargetComponent(list);
       var top = new JPanel(new BorderLayout());
       top.setBorder(JBUI.Borders.empty(2, 4));
-      top.add(buttons, BorderLayout.CENTER);
-      renderLaunchers();
+      var term = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 4));
+      term.add(newSession);
+      top.add(term, BorderLayout.WEST);
       top.add(toolbar.getComponent(), BorderLayout.EAST);
+      top.add(buttons, BorderLayout.SOUTH);
+      renderLaunchers();
       add(top, BorderLayout.NORTH);
       add(ScrollPaneFactory.createScrollPane(list, true), BorderLayout.CENTER);
 
@@ -508,8 +429,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
           guide.guides = guides;
           guide.pad = 22;
           left.setIcon(programIcon(t));
-          left.append(t.title(), new SimpleTextAttributes("blocked".equals(t.status()) ? SimpleTextAttributes.STYLE_BOLD : SimpleTextAttributes.STYLE_PLAIN,
-              "stopped".equals(t.status()) && !selected ? UIUtil.getInactiveTextColor() : fg));
+          left.append(t.title(), new SimpleTextAttributes("blocked".equals(t.status()) ? SimpleTextAttributes.STYLE_BOLD : SimpleTextAttributes.STYLE_PLAIN, fg));
           fold.setIcon(!parent ? null : collapsed.contains(t.address()) ? AllIcons.General.ArrowRight : AllIcons.General.ArrowDown);
           time.setText(guides.isEmpty() ? age(t.activeMs(), System.currentTimeMillis()) : "");
           time.setForeground(selected ? fg : UIUtil.getContextHelpForeground());
@@ -606,9 +526,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     /** Background thread: reads terminals from hc. */
     void refresh() {
       try {
-        boolean stopped = props.getBoolean(STOPPED);
-        var read = parse(hc(stopped ? LIST_ALL_REQUEST : LIST_REQUEST, List.of("connect")));
-        terms = stopped ? resumable(read, CLAUDE_PROJECTS) : read;
+        terms = parse(hc(LIST_REQUEST, List.of("connect")));
       } catch (Exception e) {
         terms = List.of();
         ApplicationManager.getApplication().invokeLater(() -> list.getEmptyText().setText("hc: " + e.getMessage()));
@@ -663,15 +581,8 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       });
     }
 
-    /**
-     * Opens the session as an editor tab running `hc attach`; an already open one is focused. A stopped one is resumed
-     * instead: `claude --resume` in a new shell in its folder, and the dead terminal is removed so the list keeps one row.
-     */
+    /** Opens the session as an editor tab running `hc attach`; an already open one is focused. */
     void open(Term t) {
-      if (t.status().equals("stopped")) {
-        resume(CLAUDE_PROJECTS, t).ifPresent(r -> newSession(t.cwd(), "claude --resume " + r.id(), t.address()));
-        return;
-      }
       var editors = FileEditorManager.getInstance(project);
       var file = tabs.get(t.address());
       if (file == null || !editors.isFileOpen(file)) {
@@ -713,15 +624,9 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
      * shell's aliases and functions work and the shell stays when the agent exits; without one the agent is started by hand.
      */
     void newSession(String command) {
-      newSession(project.getBasePath(), command, null);
-    }
-
-    /** The same in `cwd`; `replaces` is a stopped terminal to remove once the new one is running. */
-    void newSession(String cwd, String command, String replaces) {
       bg(() -> {
-        var o = JsonParser.parseString(hc(null, List.of("run", "--bg", "--json", "--no-parent", "--cwd", String.valueOf(cwd)))).getAsJsonObject();
+        var o = JsonParser.parseString(hc(null, List.of("run", "--bg", "--json", "--no-parent", "--cwd", String.valueOf(project.getBasePath())))).getAsJsonObject();
         if (command != null) hc(null, List.of("send", str(o, "address"), command));
-        if (replaces != null) hc(null, List.of("rm", replaces));
         var t = new Term(str(o, "address"), str(o, "agent"), str(o, "agent"), str(o, "agent"), str(o, "cwd"), "", System.currentTimeMillis(), "");
         ApplicationManager.getApplication().invokeLater(() -> open(t));
         refresh();
@@ -739,10 +644,9 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       renderLaunchers();
     }
 
-    /** +term, then a button per launcher; right-click edits or removes one. */
+    /** A button per launcher, on the row under terminal; right-click edits or removes one. */
     void renderLaunchers() {
       buttons.removeAll();
-      buttons.add(newSession);
       for (var l : launchers()) {
         var b = new JButton(l.name(), namedIcon(l.icon()));
         b.setToolTipText(l.command());
@@ -754,6 +658,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
         })), "airhcLauncher");
         buttons.add(b);
       }
+      buttons.setVisible(buttons.getComponentCount() > 0);
       buttons.revalidate();
       buttons.repaint();
     }
@@ -885,26 +790,6 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     check(color.equals("<svg width=\"16\" height=\"16\"><path fill=\"#D97757\"/></svg>"), color);
     var l = new Launcher("Fable\tx", "claude", "claude --model fable\t'a b'");
     check(Launcher.load(l.save()).equals(new Launcher("Fable x", "claude", l.command())), l.save());
-
-    var listed = parse("{\"result\":{\"terminals\":["
-        + "{\"address\":\"t8\",\"cwd\":\"/x\",\"title\":\"Fix login\",\"state\":\"finished\",\"reason\":\"stopped_by_restart\",\"status\":null,\"status_ms\":" + (now - day) + "},"
-        + "{\"address\":\"t9\",\"cwd\":\"/x\",\"title\":\"gone\",\"state\":\"finished\",\"reason\":\"killed\",\"status_ms\":" + now + "},"
-        + "{\"address\":\"t10\",\"cwd\":\"/x\",\"title\":\"no transcript\",\"state\":\"finished\",\"reason\":\"stopped_by_restart\",\"status_ms\":" + now + "}]}}");
-    check(listed.size() == 2 && listed.get(0).status().equals("stopped") && listed.get(1).address().equals("t10"), listed);
-    check(claudeDir(Path.of("/p"), "/home/u/_mskr/a.b").equals(Path.of("/p/-home-u--mskr-a-b")), "claude dir");
-    try {
-      var projects = Files.createTempDirectory(Path.of("/var/tmp"), "airhc-check-"); // ponytail: left to /var/tmp's own cleanup
-      var dir = Files.createDirectories(claudeDir(projects, "/x"));
-      var older = Files.writeString(dir.resolve("old.jsonl"), "{\"type\":\"ai-title\",\"aiTitle\":\"Fix login\",\"sessionId\":\"old\"}\n");
-      var newer = Files.writeString(dir.resolve("new.jsonl"), "{\"type\":\"user\"}\n{\"type\":\"custom-title\",\"customTitle\":\"Fix login\",\"sessionId\":\"new\"}\n{\"type\":\"ai-title\",\"aiT");
-      Files.setLastModifiedTime(older, FileTime.fromMillis(now - 3 * day));
-      Files.setLastModifiedTime(newer, FileTime.fromMillis(now - 2 * day));
-      var res = resumable(List.of(t1, listed.get(0), listed.get(1)), projects);
-      check(res.size() == 2 && res.get(0) == t1 && res.get(1).app().equals("claude") && res.get(1).activeMs() == now - 2 * day, res);
-      check(resume(projects, res.get(1)).map(Resume::id).orElse("").equals("new"), "resume picks the transcript written last");
-    } catch (java.io.IOException e) {
-      throw new AssertionError(e);
-    }
     System.out.println("self-check ok");
   }
 
