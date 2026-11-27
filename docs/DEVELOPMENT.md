@@ -80,14 +80,44 @@ Settings → Plugins → ⚙ → Install Plugin from Disk → выбрать jar
    ```
 
    Ссылка в README ведёт на `releases/latest`, её менять не надо.
+5. Выложить тот же jar в JetBrains Marketplace (после первой публикации, см. ниже):
+
+   ```bash
+   curl -i --header "Authorization: Bearer $(gopass show -o <путь к токену>)" \
+     -F xmlId=com.github.vmpartner.airherdr \
+     -F file=@/var/tmp/airherdr-build/airherdr.jar \
+     https://plugins.jetbrains.com/api/updates/upload
+   ```
+
+   Токен — https://plugins.jetbrains.com/author/me/tokens, показывается один
+   раз. Если `xmlId` не примут, передать `-F pluginId=<число из URL плагина>`.
+   Каждую версию модерируют вручную, срока нет; молчат 3–4 рабочих дня —
+   писать на marketplace@jetbrains.com.
+
+### JetBrains Marketplace
+
+- Gradle не нужен: Marketplace принимает jar из `build.sh`, подписывает его сам.
+- **Первая публикация — только через сайт**: plugins.jetbrains.com → профиль →
+  Add new plugin → jar, лицензия MIT (ссылка на `LICENSE`), ссылка на исходники
+  (для открытой лицензии обязательна), категория. Не примет jar — загрузить zip
+  с `airherdr/lib/airherdr.jar`. API (`curl` выше) — только для следующих версий.
+- id `com.github.vmpartner.airherdr` после публикации не меняется.
+- Иконка в списке плагинов — `META-INF/pluginIcon.svg` и `pluginIcon_dark.svg`
+  (40×40, увеличенная `icons/airhc.svg`).
+- Риски на модерации: название (по правилам нельзя названия продуктов JetBrains
+  — Air — и чужие товарные знаки — Herdr). API терминала, на котором держится
+  вкладка, помечен Experimental, не Internal (`TerminalToolWindowTabsManager`,
+  `TerminalAllowedActionsProvider`; `TerminalViewVirtualFile` без пометки):
+  Plugin Verifier даст предупреждения, Internal API был бы поводом отклонить.
 
 ## Файлы
 
 | Файл | Что в нём |
 | --- | --- |
 | `src/airhc/AirhcToolWindow.java` | весь плагин, один файл |
-| `resources/META-INF/plugin.xml` | id `local.airherdr`, tool window `AirHerdr` слева, зависимости от терминала |
+| `resources/META-INF/plugin.xml` | id `com.github.vmpartner.airherdr`, tool window `AirHerdr` слева, зависимости от терминала |
 | `resources/icons/airhc.svg`, `airhc_dark.svg` | иконка панели: агент с двумя суб-агентами |
+| `resources/META-INF/pluginIcon.svg`, `pluginIcon_dark.svg` | иконка плагина в Marketplace и Settings → Plugins, 40×40 |
 | `build.sh` | сборка jar и self-check |
 | `README.md`, `README.ru.md` | для пользователей: что это, скриншот, установка |
 | `docs/DEVELOPMENT.md` | этот файл; `CLAUDE.md` ссылается на него |
@@ -207,7 +237,7 @@ FileEditorManager.getInstance(project).openFile(file, true);
 
 - **Положение панели** IDE запоминает по id tool window. Чтобы новое
   значение `anchor` сработало у того, кто уже ставил плагин, нужен новый id.
-- **Смена id плагина** (`local.hc` → `local.airhc` → `local.airherdr`): старый плагин надо
+- **Смена id плагина** (`local.hc` → `local.airhc` → `local.airherdr` → `com.github.vmpartner.airherdr`): старый плагин надо
   удалить руками, иначе будут две панели.
 - **`JBList` и наведение**: по умолчанию строку с длинным текстом он
   перерисовывает во всю ширину поверх панели — правая часть строки
@@ -253,7 +283,5 @@ FileEditorManager.getInstance(project).openFile(file, true);
   было в ранней версии, убрано по просьбе: New Session открывает шелл.
 - Группировка по статусу (Working, Blocked…), как в Herdr, вместо времени.
 - Настройки звуков и громкости вместо констант.
-- Gradle и IntelliJ Platform Plugin — если плагин нужно выложить в
-  JetBrains Marketplace или собирать под другие IDE. Сейчас он
-  раздаётся jar-ом из GitHub Releases.
+- Gradle и IntelliJ Platform Plugin — если плагин нужно собирать под другие IDE.
 - Вариант с эмодзи вместо иконок отклонён: шрифт IDE эмодзи не рисует.

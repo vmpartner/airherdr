@@ -1,9 +1,23 @@
 <idea-plugin>
-  <id>local.airherdr</id>
+  <id>com.github.vmpartner.airherdr</id>
   <name>AirHerdr</name>
-  <version>0.25</version>
-  <vendor url="https://github.com/vmpartner/airherdr">vitams</vendor>
-  <description>herdr-core (hc) sessions in an Air-like tool window: titles, statuses, sub-agent tree; each session opens as an editor tab.</description>
+  <version>0.26</version>
+  <vendor url="https://github.com/vmpartner/airherdr" email="vmpartner@gmail.com">vitams</vendor>
+  <description><![CDATA[
+<p>Agent sessions from <a href="https://herdr.dev">herdr-core</a> (<code>hc</code>) in an IDE tool window:
+titles, statuses (working, blocked, done, idle) and the sub-agent tree.
+Agents and long-lived terminals come from <code>hc</code>; git, files and the editor stay with the IDE.</p>
+<ul>
+  <li>Click a session to open it as an editor tab. Closing the tab only detaches; the agent keeps running.</li>
+  <li><b>terminal</b> button or <b>Ctrl+Shift+T</b> opens a new <code>hc</code> shell in the project folder.</li>
+  <li>Launcher buttons start a session and run a command in it (<code>claude</code>, <code>codex</code>, …).</li>
+  <li>Sessions survive a reboot; a Claude session started from a launcher resumes the same conversation.</li>
+  <li>Right-click a session: Send Message, Interrupt, Kill.</li>
+  <li>A sound when an agent finishes or waits for you.</li>
+</ul>
+<p><b>Requires</b> <a href="https://herdr.dev">herdr-core</a>: <code>hc</code> in <code>~/.local/bin</code> or on <code>PATH</code>.
+Sounds work on Linux only. Source and docs: <a href="https://github.com/vmpartner/airherdr">GitHub</a>.</p>
+]]></description>
   <idea-version since-build="263"/>
   <depends>com.intellij.modules.platform</depends>
   <dependencies>
