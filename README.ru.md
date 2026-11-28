@@ -67,6 +67,13 @@ IDE=/path/to/goland ./build.sh   # GoLand не в ~/.local/share/JetBrains/Toolb
 Как устроен плагин и на что уже наступали:
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
+## См. также
+
+- [agent-router](https://github.com/vmpartner/agent-router) — скил для Claude
+  Code, который делит долгую задачу между агентами (Claude, Codex, agy,
+  OpenCode). Если они запущены в `hc`, AirHerdr показывает их деревом
+  суб-агентов под сессией, которая их запустила.
+
 ## Лицензия
 
 [MIT](LICENSE)

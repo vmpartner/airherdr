@@ -67,6 +67,13 @@ IDE=/path/to/goland ./build.sh   # GoLand outside ~/.local/share/JetBrains/Toolb
 How it works, design notes and known pitfalls (in Russian):
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
+## See also
+
+- [agent-router](https://github.com/vmpartner/agent-router): a Claude Code skill
+  that splits a long task between agents (Claude, Codex, agy, OpenCode). Run
+  in `hc`, its agents show up in AirHerdr as a sub-agent tree under the
+  session that started them.
+
 ## License
 
 [MIT](LICENSE)
