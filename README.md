@@ -2,11 +2,11 @@
 
 [Русская версия](README.ru.md)
 
-A GoLand plugin that brings [herdr-core](https://herdr.dev) (`hc`) agent
+A JetBrains plugin that brings [herdr-core](https://herdr.dev) (`hc`) agent
 sessions into the IDE. Agents, sub-agents and long-lived terminals come from
 `hc`; git, files and the editor stay with the IDE.
 
-![AirHerdr in GoLand](docs/screenshot.png)
+![AirHerdr in JetBrains](docs/screenshot.png)
 
 ## Features
 
@@ -28,8 +28,7 @@ sessions into the IDE. Agents, sub-agents and long-lived terminals come from
 
 ## Requirements
 
-- GoLand 2026.3 or newer. Other JetBrains IDEs of the same version may work,
-  but are untested.
+- JetBrains IDE 2026.3 or newer.
 - [herdr-core](https://herdr.dev): `hc` in `~/.local/bin` or on `PATH`.
 - Optional: the Herdr app, for agent icons. Without it, generic icons are shown.
 
@@ -52,12 +51,10 @@ it: **Settings → Keymap → AirHerdr: New Session**.
 - Only local terminals; sessions on other `hc` machines aren't shown.
 - Sessions started from the plugin don't show up in the Herdr app window
   (they do in `hc ls`).
-- The plugin uses the IDE's internal terminal API, so a new GoLand version may
+- The plugin uses the IDE's internal terminal API, so a new  version may
   need a plugin update.
 
 ## Building from source
-
-The build uses GoLand's own JDK and jars: no Gradle, no downloads.
 
 ```bash
 ./build.sh                       # → /var/tmp/airherdr-build/airherdr.jar
