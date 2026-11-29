@@ -1,30 +1,42 @@
 <idea-plugin>
   <id>com.github.vmpartner.airherdr</id>
   <name>AirHerdr</name>
-  <version>0.27</version>
+  <version>0.28</version>
   <vendor url="https://github.com/vmpartner/airherdr" email="vmpartner@gmail.com">vitams</vendor>
+  <!-- ponytail: hand copy of README.md (intro, Features, Requirements, Limitations); keep them in sync -->
   <description><![CDATA[
-<p><b>Your AI coding agents, right in the IDE.</b>
-AirHerdr lists every <a href="https://herdr.dev">herdr</a> agent session (Claude Code, Codex and others)
-in a side panel and opens each one as an editor tab. Agents keep running in herdr;
+<p>A GoLand plugin that brings <a href="https://herdr.dev">herdr-core</a> (<code>hc</code>) agent
+sessions into the IDE. Agents, sub-agents and long-lived terminals come from <code>hc</code>;
 git, files and the editor stay with the IDE.</p>
-
-<h3>Features</h3>
+<p><img src="https://raw.githubusercontent.com/vmpartner/airherdr/main/docs/screenshot.png" alt="AirHerdr in GoLand"></p>
+<h2>Features</h2>
 <ul>
-  <li><b>Live status</b>: see which agent is working, waiting for you or done, and hear when one needs you.</li>
-  <li><b>Sub-agent tree</b>: agents started by other agents are nested under their parent.</li>
-  <li><b>Sessions as tabs</b>: closing a tab leaves the agent running.</li>
-  <li><b>One-click launchers</b>: start your agent in a new session; Ctrl+Shift+T opens a plain shell.</li>
-  <li><b>Survives restarts</b>: sessions come back after a reboot, and Claude Code resumes the same conversation.</li>
+  <li><b>AirHerdr</b> panel on the left: <code>hc</code> sessions grouped by Today / This week / Older, each with
+    its agent icon (Claude, Codex, …), title, status (working, blocked, done, idle) and time since last activity.</li>
+  <li>Sub-agents shown as a collapsible tree under their parent.</li>
+  <li>Click a session to open it as an editor tab. Closing the tab only detaches; the agent keeps running.</li>
+  <li><b>terminal</b> button or <b>Ctrl+Shift+T</b> opens a new <code>hc</code> shell in the project folder.</li>
+  <li>Launchers: buttons that start a new session and run a command in it (<code>claude</code>, <code>codex</code>, …).
+    Add them with the gear button.</li>
+  <li>Sessions survive a reboot. A Claude session started from a launcher resumes the same conversation.</li>
+  <li>Right-click a session: Send Message, Interrupt, Kill.</li>
+  <li>A sound when an agent finishes or waits for you; the bell button mutes it.</li>
+  <li>Shows the current project's sessions; the funnel button shows all.</li>
 </ul>
-
-<h3>Requirements</h3>
+<h2>Requirements</h2>
 <ul>
-  <li><a href="https://herdr.dev">herdr-core</a> installed (the <code>hc</code> command).</li>
-  <li>Sound notifications work on Linux only.</li>
+  <li>GoLand 2026.3 or newer. Other JetBrains IDEs of the same version may work, but are untested.</li>
+  <li><a href="https://herdr.dev">herdr-core</a>: <code>hc</code> in <code>~/.local/bin</code> or on <code>PATH</code>.</li>
+  <li>Optional: the Herdr app, for agent icons. Without it, generic icons are shown.</li>
 </ul>
-
-<p><a href="https://github.com/vmpartner/airherdr">Source code and documentation</a></p>
+<h2>Limitations</h2>
+<ul>
+  <li>Sounds work on Linux only (<code>paplay</code>).</li>
+  <li>Only local terminals; sessions on other <code>hc</code> machines aren't shown.</li>
+  <li>Sessions started from the plugin don't show up in the Herdr app window (they do in <code>hc ls</code>).</li>
+  <li>The plugin uses the IDE's experimental terminal API, so a new GoLand version may need a plugin update.</li>
+</ul>
+<p><a href="https://github.com/vmpartner/airherdr">Source code and documentation on GitHub</a></p>
 ]]></description>
   <idea-version since-build="263"/>
   <depends>com.intellij.modules.platform</depends>

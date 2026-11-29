@@ -32,6 +32,7 @@ import com.intellij.terminal.frontend.editor.TerminalViewVirtualFile;
 import com.intellij.terminal.frontend.view.TerminalAllowedActionsProvider;
 import com.intellij.terminal.frontend.toolwindow.TerminalToolWindowTabsManager;
 import com.intellij.ui.AnimatedIcon;
+import com.intellij.ui.ClickListener;
 import com.intellij.ui.ClientProperty;
 import com.intellij.ui.ColorUtil;
 import com.intellij.ui.JBColor;
@@ -407,7 +408,13 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     final Project project;
     final PropertiesComponent props;
     final DefaultListModel<Object> model = new DefaultListModel<>();
-    final JBList<Object> list = new JBList<>(model);
+    final JBList<Object> list = new JBList<>(model) {
+      // Rows as wide as the panel, never wider: a narrow panel cuts the title, time and status stay at the right edge.
+      @Override
+      public boolean getScrollableTracksViewportWidth() {
+        return true;
+      }
+    };
     final Set<String> collapsed = new HashSet<>();
     final Map<String, TerminalViewVirtualFile> tabs = new HashMap<>();
     final JPanel buttons = new JPanel(new WrapLayout(FlowLayout.LEFT, 4, 4));
@@ -479,7 +486,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
           time.setForeground(selected ? fg : UIUtil.getContextHelpForeground());
           status.setIcon(statusIcon(t.status()));
           row.setBackground(UIUtil.getListBackground(selected, focused));
-          row.setToolTipText(t.app() + (t.status().isEmpty() ? "" : " · " + t.status()) + " · " + t.address() + " · " + t.cwd());
+          row.setToolTipText(t.title() + " · " + t.app() + (t.status().isEmpty() ? "" : " · " + t.status()) + " · " + t.address() + " · " + t.cwd());
         } else {
           guide.guides = "";
           guide.pad = 6;
@@ -494,21 +501,24 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
         return row;
       });
 
-      // Like Air: one click opens the session. A click on a group header, or on a parent's right side (chevron), folds it.
       list.addMouseListener(new MouseAdapter() {
         @Override
         public void mousePressed(MouseEvent e) {
           int i = list.locationToIndex(e.getPoint());
           if (i >= 0 && list.getCellBounds(i, i).contains(e.getPoint()) && SwingUtilities.isRightMouseButton(e)) list.setSelectedIndex(i);
         }
-
+      });
+      // Like Air: one click opens the session. A click on a group header, or on a parent's right side (chevron), folds it.
+      // ClickListener, not mouseClicked: AWT drops the click when the pointer moves a pixel between press and release
+      // (touchpad, quick click), so the row got selected but no tab opened. ClickListener allows a few pixels.
+      new ClickListener() {
         @Override
-        public void mouseClicked(MouseEvent e) {
+        public boolean onClick(MouseEvent e, int clickCount) {
           int i = list.locationToIndex(e.getPoint());
-          if (i < 0 || !list.getCellBounds(i, i).contains(e.getPoint()) || !SwingUtilities.isLeftMouseButton(e)) return;
+          if (i < 0 || !list.getCellBounds(i, i).contains(e.getPoint()) || !SwingUtilities.isLeftMouseButton(e)) return false;
           if (model.get(i) instanceof String g) {
             fold(g);
-            return;
+            return true;
           }
           var r = (Row) model.get(i);
           list.getCellRenderer().getListCellRendererComponent(list, r, i, false, false);
@@ -517,8 +527,9 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
           if (r.parent() && e.getX() >= cell.x + cell.width - right.getPreferredSize().width) {
             fold(r.term().address());
           } else open(r.term());
+          return true;
         }
-      });
+      }.installOn(list);
       list.registerKeyboardAction(e -> {
         if (selected() != null) open(selected());
       }, KeyStroke.getKeyStroke("ENTER"), JList.WHEN_FOCUSED);
