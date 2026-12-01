@@ -1,7 +1,7 @@
 <idea-plugin>
   <id>com.github.vmpartner.airherdr</id>
   <name>AirHerdr</name>
-  <version>0.28</version>
+  <version>0.29</version>
   <vendor url="https://github.com/vmpartner/airherdr" email="vmpartner@gmail.com">vitams</vendor>
   <!-- ponytail: hand copy of README.md (intro, Features, Requirements, Limitations); keep them in sync -->
   <description><![CDATA[
@@ -18,7 +18,7 @@ git, files and the editor stay with the IDE.</p>
   <li><b>terminal</b> button or <b>Ctrl+Shift+T</b> opens a new <code>hc</code> shell in the project folder.</li>
   <li>Launchers: buttons that start a new session and run a command in it (<code>claude</code>, <code>codex</code>, …).
     Add them with the gear button.</li>
-  <li>Sessions survive a reboot. A Claude session started from a launcher resumes the same conversation.</li>
+  <li>Sessions survive a reboot. A Claude or agy session started from a launcher resumes the same conversation.</li>
   <li>Right-click a session: Send Message, Interrupt, Kill.</li>
   <li>A sound when an agent finishes or waits for you; the bell button mutes it.</li>
   <li>Shows the current project's sessions; the funnel button shows all.</li>

@@ -20,8 +20,8 @@ sessions into the IDE. Agents, sub-agents and long-lived terminals come from
   project folder.
 - Launchers: buttons that start a new session and run a command in it
   (`claude`, `codex`, …). Add them with the gear button.
-- Sessions survive a reboot. A Claude session started from a launcher
-  resumes the same conversation.
+- Sessions survive a reboot. A Claude or agy session started from a
+  launcher resumes the same conversation.
 - Right-click a session: Send Message, Interrupt, Kill.
 - A sound when an agent finishes or waits for you; the bell button mutes it.
 - Shows the current project's sessions; the funnel button shows all.

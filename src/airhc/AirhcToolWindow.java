@@ -183,6 +183,25 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
   }
 
   /**
+   * A launcher that starts a fresh agy conversation. agy can't take an id up front, so it gets its own log (`--log-file`),
+   * which names every conversation it streams; a restart resumes the last one, so it also follows /clear.
+   */
+  static boolean newAgy(String command) {
+    return command.matches("agy(\\s.*)?")
+        && !command.matches(".*\\s(-c|-r|-p|-i|--continue|--conversation|--resume|--print|--prompt|--prompt-interactive|--log-file)([\\s=].*)?");
+  }
+
+  static final Pattern AGY_LOG = Pattern.compile(" --log-file '([^']*)'$");
+  static final Pattern AGY_CONVERSATION = Pattern.compile("Streaming conversation ([0-9a-f-]{36})");
+
+  /** agy's command plus the last conversation its log streamed; before the first message there is none, and agy starts fresh. */
+  static String withConversation(String command, String log) {
+    String id = null;
+    for (var m = AGY_CONVERSATION.matcher(log); m.find(); ) id = m.group(1);
+    return id == null ? command : command + " --conversation " + id;
+  }
+
+  /**
    * Terminals in `base` whose shell is not the one their label recorded. A user's /exit leaves the same shell, so only
    * a restart (reboot, core crash) shows up here.
    */
@@ -695,12 +714,21 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
         // --keep: after a restart herdr-core puts a shell back in its place (same address and labels) instead of dropping it.
         var o = JsonParser.parseString(hc(null, List.of("run", "--bg", "--json", "--no-parent", "--keep", "--cwd", String.valueOf(project.getBasePath())))).getAsJsonObject();
         var typed = command;
+        String resume = null;
         if (command != null && newClaude(command)) {
+          var id = UUID.randomUUID();
+          typed = command + " --session-id " + id;
+          resume = command + " --resume " + id;
+        } else if (command != null && newAgy(command)) {
+          // ponytail: logs are never deleted (tens of KB each); clean the folder by hand if it ever matters.
+          var log = Path.of(PathManager.getSystemPath(), "airhc", "agy-" + UUID.randomUUID() + ".log");
+          Files.createDirectories(log.getParent());
+          typed = resume = command + " --log-file '" + log + "'";
+        }
+        if (resume != null) {
           // `run --bg` answers before the shell exists (pid null); `get` has it.
           var pid = str(JsonParser.parseString(hc(null, List.of("get", str(o, "address"), "--json"))).getAsJsonObject(), "pid");
-          var id = UUID.randomUUID();
-          if (!pid.isEmpty()) hc(null, List.of("label", str(o, "address"), RESUME + "=" + pid + " " + command + " --resume " + id));
-          typed = command + " --session-id " + id;
+          if (!pid.isEmpty()) hc(null, List.of("label", str(o, "address"), RESUME + "=" + pid + " " + resume));
         }
         if (typed != null) hc(null, List.of("send", str(o, "address"), typed));
         var t = new Term(str(o, "address"), str(o, "agent"), str(o, "agent"), str(o, "agent"), str(o, "cwd"), "", System.currentTimeMillis(), "");
@@ -716,7 +744,13 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     // ponytail: a window per project; two open projects nested in one another could both resume the same terminal.
     void resume(Lost l) throws Exception {
       hc(null, List.of("label", l.address(), RESUME + "=" + l.pid() + " " + l.command()));
-      hc(null, List.of("send", l.address(), l.command()));
+      var typed = l.command();
+      var log = AGY_LOG.matcher(typed);
+      if (log.find()) { // agy rewrites its log on start, so the label keeps the plain command and the id is read anew each time
+        var file = Path.of(log.group(1));
+        typed = withConversation(typed, Files.exists(file) ? new String(Files.readAllBytes(file), StandardCharsets.ISO_8859_1) : "");
+      }
+      hc(null, List.of("send", l.address(), typed));
     }
 
     // ponytail: launchers are app-wide, but another open project window shows a new one only after an IDE restart.
@@ -878,6 +912,13 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     check(Launcher.load(l.save()).equals(new Launcher("Fable x", "claude", l.command())), l.save());
     check(newClaude("claude") && newClaude("claude --model opus") && !newClaude("claude -c") && !newClaude("claude --resume x")
         && !newClaude("claude --model opus --session-id=x") && !newClaude("codex -m x") && !newClaude("claudex"), "newClaude");
+    check(newAgy("agy") && newAgy("agy --model gemini-4-neon --effort high") && !newAgy("agy -c") && !newAgy("agy --conversation x")
+        && !newAgy("agy -i 'do it'") && !newAgy("agy --model x --log-file=y") && !newAgy("agyx") && !newClaude("agy"), "newAgy");
+    var agy = "agy --model m --log-file '/c/airhc/agy-1.log'";
+    var m = AGY_LOG.matcher(agy);
+    check(m.find() && m.group(1).equals("/c/airhc/agy-1.log"), "agy log path");
+    var log = "I1 server.go] Streaming conversation bac17630-d915-453b-8fc9-6050c99d1641\nI2 Streaming conversation 22a1d1da-84db-4d29-9b4e-ea5db8106f7b\n";
+    check(withConversation(agy, log).equals(agy + " --conversation 22a1d1da-84db-4d29-9b4e-ea5db8106f7b") && withConversation(agy, "").equals(agy), "agy resumes the last conversation");
     var lost = lost("{\"result\":{\"terminals\":["
         + "{\"address\":\"t1\",\"cwd\":\"/x\",\"pid\":7,\"labels\":{\"airhc.resume\":\"5 claude --model opus --resume u\"}},"   // new shell: resume
         + "{\"address\":\"t2\",\"cwd\":\"/x\",\"pid\":5,\"labels\":{\"airhc.resume\":\"5 claude --resume v\"}},"             // same shell: /exit, leave it
