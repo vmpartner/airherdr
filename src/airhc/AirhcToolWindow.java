@@ -84,6 +84,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 
 /** Tool window "AirHerdr": herdr-core terminals as an Air-like session list, each opened as an editor tab. */
@@ -193,6 +194,54 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
 
   static final Pattern AGY_LOG = Pattern.compile(" --log-file '([^']*)'$");
   static final Pattern AGY_CONVERSATION = Pattern.compile("Streaming conversation ([0-9a-f-]{36})");
+
+  /**
+   * A launcher that starts a fresh codex conversation. codex can't take an id up front either: the poll reads it from the
+   * rollout file the running codex holds open ({@link #codexRelabels}) and puts `resume <id>` into the label.
+   */
+  static boolean newCodex(String command) {
+    return command.matches("codex(\\s.*)?") && !command.matches(".*\\s(resume|fork|exec|e|review)(\\s.*)?");
+  }
+
+  static final Pattern CODEX_ROLLOUT = Pattern.compile("/rollout-[^/]*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.jsonl$");
+
+  /** The conversation codex process `pid` writes, or null: the oldest rollout it holds open (newer ones would be its sub-agents'). */
+  // ponytail: Linux /proc only; on macOS codex sessions come back as a plain codex. lsof if that ever matters.
+  static String codexSession(String pid) {
+    try (var fds = Files.list(Path.of("/proc", pid, "fd"))) {
+      return fds.map(f -> {
+        try {
+          return Files.readSymbolicLink(f).toString();
+        } catch (Exception e) {
+          return "";
+        }
+      }).filter(p -> CODEX_ROLLOUT.matcher(p).find()).map(p -> Path.of(p).getFileName().toString()).sorted().findFirst()
+          .map(name -> { var m = CODEX_ROLLOUT.matcher("/" + name); m.find(); return m.group(1); }).orElse(null);
+    } catch (Exception e) {
+      return null;
+    }
+  }
+
+  record Relabel(String address, String label) {}
+
+  /**
+   * Codex launchers in `base`, in the same shell as their label, whose codex writes another conversation than the label
+   * resumes: their new labels, the launcher's command plus `resume <id>`. So a /clear or a new codex in that shell is followed.
+   */
+  static List<Relabel> codexRelabels(String json, String base, Function<String, String> session) {
+    var out = new ArrayList<Relabel>();
+    for (var e : obj(JsonParser.parseString(json).getAsJsonObject(), "result").getAsJsonArray("terminals")) {
+      var o = e.getAsJsonObject();
+      var label = str(obj(o, "labels"), RESUME).split(" ", 2);
+      var fg = obj(o, "foreground");
+      if (label.length != 2 || !label[1].matches("codex(\\s.*)?") || !label[0].equals(str(o, "pid")) || !str(fg, "name").equals("codex")
+          || str(fg, "pid").isEmpty() || !Path.of(str(o, "cwd")).startsWith(base)) continue;
+      var id = session.apply(str(fg, "pid"));
+      if (id != null && !label[1].endsWith(" resume " + id))
+        out.add(new Relabel(str(o, "address"), label[0] + " " + label[1].replaceFirst(" resume [0-9a-f-]{36}$", "") + " resume " + id));
+    }
+    return out;
+  }
 
   /** agy's command plus the last conversation its log streamed; before the first message there is none, and agy starts fresh. */
   static String withConversation(String command, String log) {
@@ -608,6 +657,12 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
           } catch (Exception e) { // the list must not go empty over one terminal; a label that didn't move is retried next poll
           }
         }
+        if (project.getBasePath() != null) for (var r : codexRelabels(json, project.getBasePath(), AirhcToolWindow::codexSession)) {
+          try {
+            hc(null, List.of("label", r.address(), RESUME + "=" + r.label()));
+          } catch (Exception e) { // retried next poll
+          }
+        }
       } catch (Exception e) {
         terms = List.of();
         ApplicationManager.getApplication().invokeLater(() -> list.getEmptyText().setText("hc: " + e.getMessage()));
@@ -724,6 +779,8 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
           var log = Path.of(PathManager.getSystemPath(), "airhc", "agy-" + UUID.randomUUID() + ".log");
           Files.createDirectories(log.getParent());
           typed = resume = command + " --log-file '" + log + "'";
+        } else if (command != null && newCodex(command)) {
+          resume = command; // `resume <id>` is added by the poll once codex has a conversation
         }
         if (resume != null) {
           // `run --bg` answers before the shell exists (pid null); `get` has it.
@@ -919,6 +976,30 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     check(m.find() && m.group(1).equals("/c/airhc/agy-1.log"), "agy log path");
     var log = "I1 server.go] Streaming conversation bac17630-d915-453b-8fc9-6050c99d1641\nI2 Streaming conversation 22a1d1da-84db-4d29-9b4e-ea5db8106f7b\n";
     check(withConversation(agy, log).equals(agy + " --conversation 22a1d1da-84db-4d29-9b4e-ea5db8106f7b") && withConversation(agy, "").equals(agy), "agy resumes the last conversation");
+    check(newCodex("codex") && newCodex("codex -m gpt-6.2-sol -c model_reasoning_effort=high") && !newCodex("codex resume --last")
+        && !newCodex("codex -m x exec hi") && !newCodex("codexx") && !newClaude("codex"), "newCodex");
+    var u1 = "01a23135-d2fc-7041-9296-8f1e3580e5b7";
+    var u2 = "01a23136-0000-7000-8000-000000000000";
+    var relabels = codexRelabels("{\"result\":{\"terminals\":["
+        + "{\"address\":\"t1\",\"cwd\":\"/x\",\"pid\":5,\"foreground\":{\"name\":\"codex\",\"pid\":9},\"labels\":{\"airhc.resume\":\"5 codex -m m\"}},"            // first conversation
+        + "{\"address\":\"t2\",\"cwd\":\"/x\",\"pid\":5,\"foreground\":{\"name\":\"codex\",\"pid\":8},\"labels\":{\"airhc.resume\":\"5 codex -m m resume " + u1 + "\"}}," // /clear
+        + "{\"address\":\"t3\",\"cwd\":\"/x\",\"pid\":5,\"foreground\":{\"name\":\"codex\",\"pid\":9},\"labels\":{\"airhc.resume\":\"5 codex resume " + u2 + "\"}},"  // up to date
+        + "{\"address\":\"t4\",\"cwd\":\"/x\",\"pid\":7,\"foreground\":{\"name\":\"codex\",\"pid\":9},\"labels\":{\"airhc.resume\":\"5 codex\"}},"                // lost: resume first
+        + "{\"address\":\"t5\",\"cwd\":\"/x\",\"pid\":5,\"foreground\":{\"name\":\"bash\",\"pid\":5},\"labels\":{\"airhc.resume\":\"5 codex\"}},"                 // codex exited
+        + "{\"address\":\"t6\",\"cwd\":\"/x\",\"pid\":5,\"foreground\":{\"name\":\"codex\",\"pid\":7},\"labels\":{\"airhc.resume\":\"5 codex\"}},"                // no conversation yet
+        + "{\"address\":\"t7\",\"cwd\":\"/x\",\"pid\":5,\"foreground\":{\"name\":\"codex\",\"pid\":9},\"labels\":{\"airhc.resume\":\"5 claude --resume u\"}}]}}",
+        "/x", pid -> pid.equals("9") ? u2 : pid.equals("8") ? u2 : null);
+    check(relabels.equals(List.of(new Relabel("t1", "5 codex -m m resume " + u2), new Relabel("t2", "5 codex -m m resume " + u2))), relabels);
+    try { // the real /proc: an open newer rollout (a sub-agent's) loses to the older one
+      var dir = Files.createTempDirectory(Path.of("/var/tmp"), "airhc-selfcheck-");
+      try (var older = Files.newOutputStream(dir.resolve("rollout-2026-12-01T15-45-40-" + u1 + ".jsonl"));
+           var newer = Files.newOutputStream(dir.resolve("rollout-2026-12-01T15-50-00-" + u2 + ".jsonl"))) {
+        var found = codexSession(String.valueOf(ProcessHandle.current().pid()));
+        check(u1.equals(found), "codexSession " + found);
+      }
+    } catch (java.io.IOException e) {
+      throw new AssertionError(e);
+    }
     var lost = lost("{\"result\":{\"terminals\":["
         + "{\"address\":\"t1\",\"cwd\":\"/x\",\"pid\":7,\"labels\":{\"airhc.resume\":\"5 claude --model opus --resume u\"}},"   // new shell: resume
         + "{\"address\":\"t2\",\"cwd\":\"/x\",\"pid\":5,\"labels\":{\"airhc.resume\":\"5 claude --resume v\"}},"             // same shell: /exit, leave it
