@@ -80,7 +80,8 @@ Settings → Plugins → ⚙ → Install Plugin from Disk → выбрать jar
    ```
 
    Ссылка в README ведёт на `releases/latest`, её менять не надо.
-5. Выложить тот же jar в JetBrains Marketplace (после первой публикации, см. ниже):
+5. Выложить тот же jar в JetBrains Marketplace (плагин уже опубликован,
+   https://plugins.jetbrains.com/plugin/36536-airherdr, pluginId 36536):
 
    ```bash
    set -a; . ../.env; set +a   # PLUGIN_UPLOAD_TOKEN, .env в корне репо, в git не идёт
@@ -91,14 +92,15 @@ Settings → Plugins → ⚙ → Install Plugin from Disk → выбрать jar
    ```
 
    Токен — https://plugins.jetbrains.com/author/me/tokens, показывается один
-   раз; лежит в `.env` (корень репо) как `PLUGIN_UPLOAD_TOKEN`. Если `xmlId` не примут, передать `-F pluginId=<число из URL плагина>`.
+   раз; лежит в `.env` (корень репо) как `PLUGIN_UPLOAD_TOKEN`. Если `xmlId` не примут, передать `-F pluginId=36536`.
    Каждую версию модерируют вручную, срока нет; молчат 3–4 рабочих дня —
    писать на marketplace@jetbrains.com.
 
 ### JetBrains Marketplace
 
 - Gradle не нужен: Marketplace принимает jar из `build.sh`, подписывает его сам.
-- **Первая публикация — только через сайт**: plugins.jetbrains.com → профиль →
+- Опубликован: https://plugins.jetbrains.com/plugin/36536-airherdr.
+- **Первая публикация (сделана) — только через сайт**: plugins.jetbrains.com → профиль →
   Add new plugin → jar, лицензия MIT (ссылка на `LICENSE`), ссылка на исходники
   (для открытой лицензии обязательна), категория. Не примет jar — загрузить zip
   с `airherdr/lib/airherdr.jar`. API (`curl` выше) — только для следующих версий.

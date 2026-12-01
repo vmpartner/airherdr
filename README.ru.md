@@ -36,13 +36,14 @@ IDE. Агенты, суб-агенты и живучие терминалы — 
 
 ## Установка
 
-1. Скачать `airherdr.jar` из
-   [последнего релиза](https://github.com/vmpartner/airherdr/releases/latest).
-2. В IDE: **Settings → Plugins → ⚙ → Install Plugin from Disk…** и выбрать
-   jar.
-3. Перезапустить IDE. Слева появится панель **AirHerdr**.
+Из [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/36536-airherdr):
+**Settings → Plugins → Marketplace**, найти **AirHerdr**, **Install**,
+перезапустить IDE. Слева появится панель **AirHerdr**. Обновляет его сама IDE,
+как любой плагин.
 
-Обновление — так же, новым jar.
+Или с диска: скачать `airherdr.jar` из
+[последнего релиза](https://github.com/vmpartner/airherdr/releases/latest) и
+**Settings → Plugins → ⚙ → Install Plugin from Disk…**.
 
 Ctrl+Shift+T плагин забирает у Navigate → Test и New Tab терминала. Сменить:
 **Settings → Keymap → AirHerdr: New Session**.

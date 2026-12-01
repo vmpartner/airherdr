@@ -34,13 +34,14 @@ sessions into the IDE. Agents, sub-agents and long-lived terminals come from
 
 ## Installation
 
-1. Download `airherdr.jar` from the
-   [latest release](https://github.com/vmpartner/airherdr/releases/latest).
-2. In the IDE: **Settings → Plugins → ⚙ → Install Plugin from Disk…** and
-   pick the jar.
-3. Restart the IDE. The **AirHerdr** panel appears on the left.
+From [JetBrains Marketplace](https://plugins.jetbrains.com/plugin/36536-airherdr):
+**Settings → Plugins → Marketplace**, search for **AirHerdr**, **Install**,
+restart the IDE. The **AirHerdr** panel appears on the left. The IDE updates
+it like any other plugin.
 
-To update, install the new jar the same way.
+Or from disk: download `airherdr.jar` from the
+[latest release](https://github.com/vmpartner/airherdr/releases/latest), then
+**Settings → Plugins → ⚙ → Install Plugin from Disk…**.
 
 Ctrl+Shift+T replaces Navigate → Test and the terminal's New Tab. To change
 it: **Settings → Keymap → AirHerdr: New Session**.
