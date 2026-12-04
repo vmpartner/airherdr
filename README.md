@@ -2,34 +2,76 @@
 
 [Русская версия](README.ru.md)
 
-A JetBrains plugin that brings [herdr-core](https://herdr.dev) (`hc`) agent
-sessions into the IDE. Agents, sub-agents and long-lived terminals come from
-`hc`; git, files and the editor stay with the IDE.
+A JetBrains IDE plugin that brings CLI AI agents (**Claude Code**, **Codex**,
+**Antigravity (`agy`)**, **OpenCode**, and any other terminal agent) right into
+your editor on top of [herdr-core](https://herdr.dev) (`hc`).
+
+All agent sessions, their live statuses, and sub-agent trees stay visible in a
+sidebar panel on the left, while sessions open as regular editor tabs right
+next to your code, project tree, and Git tools.
 
 ![AirHerdr in JetBrains](docs/screenshot.png)
 
-## Features
+## Why `hc` (herdr-core) — and how it beats a plain terminal
 
-- **AirHerdr** panel on the left: `hc` sessions grouped by Today / This week /
-  Older, each with its agent icon (Claude, Codex, …), title, status (working,
-  blocked, done, idle) and time since last activity.
-- Sub-agents shown as a collapsible tree under their parent.
-- Click a session to open it as an editor tab. Closing the tab only
-  detaches; the agent keeps running.
-- **terminal** button or **Ctrl+Shift+T** opens a new `hc` shell in the
-  project folder.
-- Launchers: buttons that start a new session and run a command in it
-  (`claude`, `codex`, …). Add them with the gear button.
-- Sessions survive a reboot. A Claude, Codex or agy session started
-  from a launcher resumes the same conversation.
-- The status icon is a button: on an online agent it stops it, and the row
-  stays, grey, with a resume button that brings back the same conversation
-  (Claude and Codex; agy when started from a launcher).
-- Agents idle for 12 hours are stopped the same way, checked hourly; a
-  working one is left alone.
-- Right-click a session: Send Message, Interrupt, Kill.
-- A sound when an agent finishes or waits for you; the bell button mutes it.
-- Shows the current project's sessions; the funnel button shows all.
+In `hc`, every agent terminal is an addressable session (for example, `t1b`;
+hover a row to see its address) running in the background independently from
+the IDE. That unlocks things a built-in terminal can't do:
+
+- **Hand off a task to another agent in one sentence.** Claude hit a rate
+  limit, got stuck, or you want Codex to review and finish the feature? Open
+  another agent and tell it:
+  *"read session `t1b` through `hc` and continue its work."*
+  The new agent reads the session's history and output itself — no copy-pasting
+  logs or re-explaining the context.
+- **Agents can spawn and talk to each other.** One agent can spin up sub-agents
+  through `hc` (e.g., one writes code, another writes tests), send them
+  messages, and wait for their results.
+- **Sessions don't die.** Closing a tab or the entire IDE doesn't stop your
+  agents — they keep running in the background and survive even a reboot.
+
+## What AirHerdr adds inside the IDE
+
+Using `hc` from a raw terminal or a standalone app means losing IDE navigation,
+files, and Git — and with several agents running, it's hard to see what's going
+on. AirHerdr keeps everything in one IDE window:
+
+- **Everything visible next to code and Git.** On the left is a list of all
+  project sessions (Today / This week / Older) with each agent's icon, task
+  title, live status (`working`, `blocked`, `done`, `idle`), and time since
+  last activity. Click a row to open it as an editor tab right beside `git
+  diff` and your source files. When an agent finishes or waits for input, a
+  sound plays so you don't have to keep checking tabs.
+- **Live sub-agent tree.** When an agent spawns child agents via `hc` (for
+  example, with [agent-router](https://github.com/vmpartner/agent-router)),
+  they show up as a collapsible tree under the parent session. You immediately
+  see who started whom, who is already done, and who is still writing tests.
+  Click any child session to open it, or right-click to send a message or
+  interrupt it.
+
+  ![Sub-agent tree](docs/tree.png)
+
+- **One-click launchers and reboot resume.** Add your own launcher buttons to
+  the panel (`opus`, `codex`, `agy` — with your flags and shell aliases). One
+  click opens a new session in the project folder and starts the agent. After a
+  reboot, Claude, Codex, and `agy` sessions started from a launcher
+  automatically resume the same conversation.
+- **Pause and auto-stop to save RAM.** Collected 10 sessions over the week?
+  Click the status icon to stop an agent — the row stays greyed out with a
+  **▶** button. Come back two days later, click **▶**, and the same
+  conversation resumes in the same shell (Claude, Codex, and `agy` started from
+  a launcher). Forget to stop one yourself? Agents idle for 12 hours are
+  stopped automatically, while working ones are left alone.
+
+## More details
+
+- **terminal** button or **Ctrl+Shift+T** opens a new `hc` shell in the project
+  folder.
+- Configure launchers with the gear button; right-click a launcher to edit or
+  remove it.
+- Right-click a session: **Send Message**, **Interrupt**, **Kill**.
+- The bell button mutes sound notifications; the funnel button toggles between
+  the current project and all sessions.
 
 ## Requirements
 
@@ -57,8 +99,8 @@ it: **Settings → Keymap → AirHerdr: New Session**.
 - Only local terminals; sessions on other `hc` machines aren't shown.
 - Sessions started from the plugin don't show up in the Herdr app window
   (they do in `hc ls`).
-- The plugin uses the IDE's internal terminal API, so a new  version may
-  need a plugin update.
+- The plugin uses the IDE's experimental terminal API, so a new IDE version
+  may need a plugin update.
 
 ## Building from source
 

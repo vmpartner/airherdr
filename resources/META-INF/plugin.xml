@@ -3,32 +3,47 @@
   <name>AirHerdr</name>
   <version>0.32.0</version>
   <vendor url="https://github.com/vmpartner/airherdr" email="vmpartner@gmail.com">vitams</vendor>
-  <!-- ponytail: hand copy of README.md (intro, Features, Requirements, Limitations); keep them in sync -->
+  <!-- ponytail: hand copy of README.md (intro, Why hc, What AirHerdr adds, Requirements, Limitations); keep them in sync -->
   <description><![CDATA[
-<p>A GoLand plugin that brings <a href="https://herdr.dev">herdr-core</a> (<code>hc</code>) agent
-sessions into the IDE. Agents, sub-agents and long-lived terminals come from <code>hc</code>;
-git, files and the editor stay with the IDE.</p>
-<p><img src="https://raw.githubusercontent.com/vmpartner/airherdr/main/docs/screenshot.png" alt="AirHerdr in GoLand"></p>
-<h2>Features</h2>
+<p>A JetBrains IDE plugin that brings CLI AI agents (<b>Claude Code</b>, <b>Codex</b>,
+<b>Antigravity (<code>agy</code>)</b>, <b>OpenCode</b>, and any other terminal agent) right into your editor
+on top of <a href="https://herdr.dev">herdr-core</a> (<code>hc</code>).</p>
+<p>All agent sessions, their live statuses, and sub-agent trees stay visible in a sidebar panel on the left,
+while sessions open as regular editor tabs right next to your code, project tree, and Git tools.</p>
+<p><img src="https://raw.githubusercontent.com/vmpartner/airherdr/main/docs/screenshot.png" alt="AirHerdr in JetBrains"></p>
+<h2>Why <code>hc</code> (herdr-core) — and how it beats a plain terminal</h2>
 <ul>
-  <li><b>AirHerdr</b> panel on the left: <code>hc</code> sessions grouped by Today / This week / Older, each with
-    its agent icon (Claude, Codex, …), title, status (working, blocked, done, idle) and time since last activity.</li>
-  <li>Sub-agents shown as a collapsible tree under their parent.</li>
-  <li>Click a session to open it as an editor tab. Closing the tab only detaches; the agent keeps running.</li>
-  <li><b>terminal</b> button or <b>Ctrl+Shift+T</b> opens a new <code>hc</code> shell in the project folder.</li>
-  <li>Launchers: buttons that start a new session and run a command in it (<code>claude</code>, <code>codex</code>, …).
-    Add them with the gear button.</li>
-  <li>Sessions survive a reboot. A Claude, Codex or agy session started from a launcher resumes the same conversation.</li>
-  <li>The status icon is a button: on an online agent it stops it, and the row stays, grey, with a resume button that
-    brings back the same conversation (Claude and Codex; agy when started from a launcher).</li>
-  <li>Agents idle for 12 hours are stopped the same way, checked hourly; a working one is left alone.</li>
-  <li>Right-click a session: Send Message, Interrupt, Kill.</li>
-  <li>A sound when an agent finishes or waits for you; the bell button mutes it.</li>
-  <li>Shows the current project's sessions; the funnel button shows all.</li>
+  <li><b>Hand off a task to another agent in one sentence:</b> every <code>hc</code> terminal has a short
+    address (e.g. <code>t1b</code>). When Claude hits a limit or gets stuck, open another agent and tell it:
+    <i>"read session <code>t1b</code> through <code>hc</code> and continue its work."</i> No copy-pasting logs
+    or re-explaining context.</li>
+  <li><b>Agents can spawn and talk to each other:</b> one agent can spin up sub-agents through <code>hc</code>,
+    send them messages, and wait for their results.</li>
+  <li><b>Sessions don't die:</b> closing a tab or the IDE doesn't stop your agents — they keep running in the
+    background and survive a reboot.</li>
 </ul>
+<h2>What AirHerdr adds inside the IDE</h2>
+<ul>
+  <li><b>Everything visible next to code and Git:</b> left sidebar with project sessions (Today / This week /
+    Older), agent icons, task titles, live statuses (<code>working</code>, <code>blocked</code>,
+    <code>done</code>, <code>idle</code>), last activity time, and sound notifications. Click a row to open it
+    as an editor tab next to <code>git diff</code> and your code.</li>
+  <li><b>Live sub-agent tree:</b> child agents spawned via <code>hc</code> (e.g. with
+    <a href="https://github.com/vmpartner/agent-router">agent-router</a>) appear as a collapsible tree under
+    their parent session. Click any child to open it, or right-click to Send Message, Interrupt, or Kill.</li>
+  <li><b>One-click launchers and reboot resume:</b> add custom launcher buttons (<code>opus</code>,
+    <code>codex</code>, <code>agy</code>, …) with your flags and aliases. After a reboot, Claude, Codex, and
+    <code>agy</code> sessions started from a launcher resume the same conversation.</li>
+  <li><b>Pause and auto-stop to save RAM:</b> click the status icon to stop an agent — the row stays greyed
+    out with a <b>▶</b> button to resume the same conversation later. Agents idle for 12 hours are stopped
+    automatically while working ones are left alone.</li>
+  <li><b>More:</b> <b>terminal</b> button or <b>Ctrl+Shift+T</b> for a new <code>hc</code> shell in the
+    project folder; bell button to mute sounds; funnel button to show all projects.</li>
+</ul>
+<p><img src="https://raw.githubusercontent.com/vmpartner/airherdr/main/docs/tree.png" alt="Sub-agent tree"></p>
 <h2>Requirements</h2>
 <ul>
-  <li>GoLand 2026.3 or newer. Other JetBrains IDEs of the same version may work, but are untested.</li>
+  <li>JetBrains IDE 2026.3 or newer.</li>
   <li><a href="https://herdr.dev">herdr-core</a>: <code>hc</code> in <code>~/.local/bin</code> or on <code>PATH</code>.</li>
   <li>Optional: the Herdr app, for agent icons. Without it, generic icons are shown.</li>
 </ul>
@@ -37,7 +52,7 @@ git, files and the editor stay with the IDE.</p>
   <li>Sounds work on Linux only (<code>paplay</code>).</li>
   <li>Only local terminals; sessions on other <code>hc</code> machines aren't shown.</li>
   <li>Sessions started from the plugin don't show up in the Herdr app window (they do in <code>hc ls</code>).</li>
-  <li>The plugin uses the IDE's experimental terminal API, so a new GoLand version may need a plugin update.</li>
+  <li>The plugin uses the IDE's experimental terminal API, so a new IDE version may need a plugin update.</li>
 </ul>
 <p><a href="https://github.com/vmpartner/airherdr">Source code and documentation on GitHub</a></p>
 ]]></description>
