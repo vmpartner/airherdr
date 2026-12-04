@@ -80,13 +80,26 @@ Settings → Plugins → ⚙ → Install Plugin from Disk → выбрать jar
 
 ### Выпуск версии
 
-1. Поднять `<version>` в `resources/META-INF/plugin.xml`.
+1. Поднять `<version>` в `resources/META-INF/plugin.xml`. С 0.32.0 — semver
+   `MAJOR.MINOR.PATCH`: новая функция — MINOR, исправление — PATCH (до 0.30 были
+   `0.NN`).
 2. `./build.sh` — сборка и self-check.
-3. Закоммитить, запушить в `main`.
-4. Выложить jar релизом:
+3. Закоммитить в репо `ai` (ветка `airhc`). У `ai` нет remote: свой git у плагина —
+   https://github.com/vmpartner/airherdr, туда идёт только папка `airhc` через
+   `git subtree split`, тег ставится на выделенный коммит (из корня `ai`):
 
    ```bash
-   gh release create v0.25 /var/tmp/airherdr-build/airherdr.jar --repo vmpartner/airherdr --title "AirHerdr 0.25" --notes "…"
+   S=$(git subtree split -q --prefix=airhc HEAD)
+   git tag -a v0.32.0 -m "AirHerdr 0.32.0" $S
+   git push git@github.com:vmpartner/airherdr.git $S:refs/heads/main refs/tags/v0.32.0
+   ```
+
+   Пуш должен быть fast-forward: правку, сделанную прямо на GitHub, сначала
+   забрать в `airhc` (`git fetch git@github.com:vmpartner/airherdr.git main`).
+4. Выложить jar релизом на этот тег:
+
+   ```bash
+   gh release create v0.32.0 /var/tmp/airherdr-build/airherdr.jar --repo vmpartner/airherdr --verify-tag --title "AirHerdr 0.32.0" --notes "…"
    ```
 
    Ссылка в README ведёт на `releases/latest`, её менять не надо.
@@ -105,6 +118,13 @@ Settings → Plugins → ⚙ → Install Plugin from Disk → выбрать jar
    раз; лежит в `.env` (корень репо) как `PLUGIN_UPLOAD_TOKEN`. Если `xmlId` не примут, передать `-F pluginId=36536`.
    Каждую версию модерируют вручную, срока нет; молчат 3–4 рабочих дня —
    писать на marketplace@jetbrains.com.
+   Ответ 400 «already contains version» не значит, что загрузки нет: на 0.32.0
+   первая попытка прошла, а 400 пришёл на повтор. Проверить список версий
+   (`approve: false` — на модерации):
+
+   ```bash
+   curl -s -H "Authorization: Bearer $PLUGIN_UPLOAD_TOKEN" "https://plugins.jetbrains.com/api/plugins/36536/updates?size=5"
+   ```
 
 ### JetBrains Marketplace
 
