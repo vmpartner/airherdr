@@ -97,13 +97,18 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
   private static final Map<String, List<String>> SOUND_FILES = Map.of(
       "done", List.of("/usr/share/sounds/ocean/stereo/completion-success.oga", "/usr/share/sounds/freedesktop/stereo/message.oga"),
       "blocked", List.of("/usr/share/sounds/ocean/stereo/dialog-question.oga", "/usr/share/sounds/freedesktop/stereo/dialog-information.oga"));
+  // ponytail: constants; a setting when someone needs other numbers or wants it off.
+  static final long SWEEP_MS = 3_600_000L, STALE_MS = 12 * 3_600_000L; // hourly, the project's agents idle 12 h+ are stopped
   private static final Key<Icon> TAB_ICON = Key.create("airhc.tabIcon");
   private static final Path HERDR_ICONS = Path.of(System.getProperty("user.home"), ".config/herdr-app/icons");
   private static final Map<String, Optional<Icon>> ICONS = new ConcurrentHashMap<>();
   private static final String LIST_REQUEST = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"terminal.list\",\"params\":{}}\n";
 
-  /** `app` is what the agent calls itself (else the program name); `program` is the foreground process name. */
-  record Term(String address, String app, String program, String title, String cwd, String status, long activeMs, String parent) {}
+  /**
+   * `app` is what the agent calls itself (else the program name); `program` is the foreground process name. `resume` is
+   * set when the agent is gone but can come back: its shell is idle and has a command that resumes the conversation.
+   */
+  record Term(String address, String app, String program, String title, String cwd, String status, long activeMs, String parent, String resume) {}
 
   /**
    * A list row: a group header (String) or a session. `guides` are its tree connectors, one char per
@@ -161,11 +166,22 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     for (var e : obj(JsonParser.parseString(json).getAsJsonObject(), "result").getAsJsonArray("terminals")) {
       var o = e.getAsJsonObject();
       var status = obj(o, "status");
-      var program = str(obj(o, "foreground"), "name");
-      var app = str(status, "app").isEmpty() ? program : str(status, "app");
-      var title = !str(o, "name").isEmpty() ? str(o, "name") : !str(o, "title").isEmpty() ? str(o, "title") : app;
-      var active = o.get("status_ms") != null && o.get("status_ms").isJsonPrimitive() ? o.get("status_ms").getAsLong() : 0;
-      terms.add(new Term(str(o, "address"), app, program, title, str(o, "cwd"), str(status, "state"), active, str(o, "parent")));
+      var fg = obj(o, "foreground");
+      var labels = obj(o, "labels");
+      var state = str(status, "state");
+      var pid = str(o, "pid");
+      var label = str(labels, RESUME).split(" ", 2);
+      var resume = state.isEmpty() && !pid.isEmpty() && pid.equals(str(fg, "pid")) && label.length == 2 ? label[1] : "";
+      var program = str(fg, "name");
+      var app = !str(status, "app").isEmpty() ? str(status, "app") : !resume.isEmpty() ? resume.split(" ", 2)[0] : program;
+      // A stopped agent keeps its title and place: the shell left in its place would show "user@host: dir", and the stop,
+      // a status change, would count as activity and lift the row to the top.
+      var stopped = STOPPED_LABEL.matcher(state.isEmpty() ? str(labels, STOPPED) : "");
+      stopped.matches();
+      var title = !str(o, "name").isEmpty() ? str(o, "name") : !stopped.group(2).isEmpty() ? stopped.group(2) : !str(o, "title").isEmpty() ? str(o, "title") : app;
+      var active = stopped.group(1) != null ? Long.parseLong(stopped.group(1))
+          : o.get("status_ms") != null && o.get("status_ms").isJsonPrimitive() ? o.get("status_ms").getAsLong() : 0;
+      terms.add(new Term(str(o, "address"), app, program, title, str(o, "cwd"), state, active, str(o, "parent"), resume));
     }
     return terms;
   }
@@ -174,6 +190,59 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
 
   /** Label on a session a Claude launcher started: "<its shell's pid> <the command that resumes its conversation>". */
   static final String RESUME = "airhc.resume";
+
+  /**
+   * Label on a session stopped from the list: "<last activity, ms> <title>". A restart leaves it stopped, and the row
+   * keeps its title and place.
+   */
+  static final String STOPPED = "airhc.stopped";
+
+  static final Pattern STOPPED_LABEL = Pattern.compile("(?:(\\d{13}) )?(.*)", Pattern.DOTALL);
+
+  /**
+   * What brings back agent `name` (the foreground program) after a stop: the launcher's command from the label with the
+   * conversation it is in now (`id`) swapped in, else the bare agent with `id`; null when nothing can bring it back.
+   */
+  static String resumeCommand(String name, String label, String id) {
+    var base = label.equals(name) || label.startsWith(name + " ") ? label : null;
+    if (id == null) return base; // agy's label finds its conversation itself
+    return switch (name) {
+      case "claude" -> (base == null ? "claude" : base.replaceFirst(" --resume \\S+$", "")) + " --resume " + id;
+      case "codex" -> (base == null ? "codex" : base.replaceFirst(" resume \\S+$", "")) + " resume " + id;
+      default -> base;
+    };
+  }
+
+  static final Pattern CLAUDE_RESUME = Pattern.compile("^(claude(?:\\s.*)?) --resume ([0-9a-f-]{36})$");
+
+  /**
+   * Claude's resume command, or, when the conversation has no messages yet (`--resume` would fail: "No conversation
+   * found"), a fresh Claude with the same id, so the label still points at it.
+   */
+  static String claudeResume(String command, java.util.function.Predicate<String> hasConversation) {
+    var m = CLAUDE_RESUME.matcher(command);
+    return !m.find() || hasConversation.test(m.group(2)) ? command : m.group(1) + " --session-id " + m.group(2);
+  }
+
+  /** Whether Claude has a transcript of conversation `id` in any project; when it can't tell, yes. */
+  static boolean hasConversation(String id) {
+    try (var dirs = Files.list(Path.of(System.getProperty("user.home"), ".claude/projects"))) {
+      return dirs.anyMatch(d -> Files.exists(d.resolve(id + ".jsonl")));
+    } catch (Exception e) {
+      return true;
+    }
+  }
+
+  /** The conversation Claude Code process `pid` is in: Claude keeps it in ~/.claude/sessions/<pid>.json. */
+  static String claudeSession(String pid) {
+    try {
+      var file = Path.of(System.getProperty("user.home"), ".claude/sessions", pid + ".json");
+      var id = str(JsonParser.parseString(Files.readString(file)).getAsJsonObject(), "sessionId");
+      return id.matches("[0-9a-f-]{36}") ? id : null; // typed into a shell
+    } catch (Exception e) {
+      return null;
+    }
+  }
 
   /** A kept terminal in the project whose Claude a restart lost: herdr-core put a new shell (`pid`) in its place. */
   record Lost(String address, String pid, String command) {}
@@ -252,7 +321,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
 
   /**
    * Terminals in `base` whose shell is not the one their label recorded. A user's /exit leaves the same shell, so only
-   * a restart (reboot, core crash) shows up here.
+   * a restart (reboot, core crash) shows up here. A session stopped from the list stays stopped.
    */
   static List<Lost> lost(String json, String base) {
     var out = new ArrayList<Lost>();
@@ -260,7 +329,8 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       var o = e.getAsJsonObject();
       var label = str(obj(o, "labels"), RESUME).split(" ", 2);
       var pid = str(o, "pid");
-      if (label.length == 2 && !label[0].isEmpty() && !pid.isEmpty() && !pid.equals(label[0]) && Path.of(str(o, "cwd")).startsWith(base))
+      if (label.length == 2 && !label[0].isEmpty() && !pid.isEmpty() && !pid.equals(label[0]) && str(obj(o, "labels"), STOPPED).isEmpty()
+          && Path.of(str(o, "cwd")).startsWith(base))
         out.add(new Lost(str(o, "address"), pid, label[1]));
     }
     return out;
@@ -285,6 +355,11 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
    * under their parent like in Herdr. `collapsed` holds folded group names and folded parents' addresses.
    */
   /** Terminals in the project folder plus all their descendants: sub-agents often work elsewhere (/var/tmp worktrees). */
+  /** Online agents with no activity for {@link #STALE_MS}; a working one is busy, however old its status. */
+  static List<Term> stale(List<Term> terms, long now) {
+    return terms.stream().filter(t -> !t.status().isEmpty() && !t.status().equals("working") && now - t.activeMs() >= STALE_MS).toList();
+  }
+
   static List<Term> inProject(List<Term> terms, String base) {
     var keep = new HashSet<String>();
     for (var t : terms) if (Path.of(t.cwd()).startsWith(base)) keep.add(t.address());
@@ -325,9 +400,12 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     }
   }
 
-  /** Which sound a status change deserves: "blocked" when the agent starts waiting for the user, "done" when it stops working. */
+  /**
+   * Which sound a status change deserves: "blocked" when the agent starts waiting for the user, "done" when it stops working.
+   * None when the agent is gone (stopped from the list, killed).
+   */
   static String sound(String before, String after) {
-    if (before == null || before.equals(after)) return null;
+    if (before == null || before.equals(after) || after.isEmpty()) return null;
     if (after.equals("blocked")) return "blocked";
     return before.equals("working") ? "done" : null;
   }
@@ -482,6 +560,13 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       public boolean getScrollableTracksViewportWidth() {
         return true;
       }
+
+      // None over the stop/resume button: the IDE pins a list tooltip to the row, right under the pointer, and its text
+      // pane (I-beam) took the pointer from the list, so the cursor blinked between hand and I-beam.
+      @Override
+      public String getToolTipText(MouseEvent e) {
+        return button(e.getPoint()) >= 0 ? null : super.getToolTipText(e);
+      }
     };
     final Set<String> collapsed = new HashSet<>();
     final Map<String, TerminalViewVirtualFile> tabs = new HashMap<>();
@@ -489,6 +574,9 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     final JButton newSession = new JButton("terminal",namedIcon("shell"));
     volatile List<Term> terms = List.of();
     Map<String, String> statuses; // address → status at the previous read, null before the first
+    int hovered = -1; // row whose stop/resume button is under the pointer
+    final Map<String, Long> pressed = new HashMap<>(); // address → when its button was pressed; EDT only
+    long swept; // when stale agents were last stopped; 0: on the first poll
 
     Sessions(Project project, ToolWindow toolWindow) {
       super(new BorderLayout());
@@ -545,16 +633,22 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
         left.clear();
         if (value instanceof Row(Term t, String guides, boolean parent)) {
           var fg = UIUtil.getListForeground(selected, focused);
+          // offline: the agent is gone, its row stays grey with a resume button
+          var offline = !t.resume().isEmpty();
           guide.guides = guides;
           guide.pad = 22;
-          left.setIcon(programIcon(t));
-          left.append(t.title(), new SimpleTextAttributes("blocked".equals(t.status()) ? SimpleTextAttributes.STYLE_BOLD : SimpleTextAttributes.STYLE_PLAIN, fg));
+          left.setIcon(offline ? IconLoader.getDisabledIcon(programIcon(t)) : programIcon(t));
+          left.append(t.title(), new SimpleTextAttributes("blocked".equals(t.status()) ? SimpleTextAttributes.STYLE_BOLD : SimpleTextAttributes.STYLE_PLAIN,
+              offline && !selected ? UIUtil.getInactiveTextColor() : fg));
           fold.setIcon(!parent ? null : collapsed.contains(t.address()) ? AllIcons.General.ArrowRight : AllIcons.General.ArrowDown);
           time.setText(guides.isEmpty() ? age(t.activeMs(), System.currentTimeMillis()) : "");
           time.setForeground(selected ? fg : UIUtil.getContextHelpForeground());
-          status.setIcon(statusIcon(t.status()));
+          // The status is the button: hovered, an online agent's turns into stop; an offline one is always resume.
+          status.setIcon(System.currentTimeMillis() - pressed.getOrDefault(t.address(), 0L) < 3000 ? AnimatedIcon.Default.INSTANCE
+              : offline ? AllIcons.Actions.Execute : index == hovered ? AllIcons.Actions.Suspend : statusIcon(t.status()));
           row.setBackground(UIUtil.getListBackground(selected, focused));
-          row.setToolTipText(t.title() + " · " + t.app() + (t.status().isEmpty() ? "" : " · " + t.status()) + " · " + t.address() + " · " + t.cwd());
+          row.setToolTipText(t.title() + " · " + t.app() + (t.status().isEmpty() ? "" : " · " + t.status()) + " · " + t.address() + " · " + t.cwd()
+              + (offline ? " · resume: " + t.resume() : ""));
         } else {
           guide.guides = "";
           guide.pad = 6;
@@ -569,13 +663,25 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
         return row;
       });
 
-      list.addMouseListener(new MouseAdapter() {
+      var mouse = new MouseAdapter() {
         @Override
         public void mousePressed(MouseEvent e) {
           int i = list.locationToIndex(e.getPoint());
           if (i >= 0 && list.getCellBounds(i, i).contains(e.getPoint()) && SwingUtilities.isRightMouseButton(e)) list.setSelectedIndex(i);
         }
-      });
+
+        @Override
+        public void mouseMoved(MouseEvent e) {
+          hover(button(e.getPoint()));
+        }
+
+        @Override
+        public void mouseExited(MouseEvent e) {
+          hover(-1);
+        }
+      };
+      list.addMouseListener(mouse);
+      list.addMouseMotionListener(mouse);
       // Like Air: one click opens the session. A click on a group header, or on a parent's right side (chevron), folds it.
       // ClickListener, not mouseClicked: AWT drops the click when the pointer moves a pixel between press and release
       // (touchpad, quick click), so the row got selected but no tab opened. ClickListener allows a few pixels.
@@ -589,6 +695,10 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
             return true;
           }
           var r = (Row) model.get(i);
+          if (button(e.getPoint()) == i) {
+            press(r.term());
+            return true;
+          }
           list.getCellRenderer().getListCellRendererComponent(list, r, i, false, false);
           right.invalidate(); // measure this row, not whichever was painted last
           var cell = list.getCellBounds(i, i);
@@ -646,6 +756,72 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       return list.getSelectedValue() instanceof Row r ? r.term() : null;
     }
 
+    /** The row whose status button is at `p` (the icon at the right edge of an online or resumable session), or -1. */
+    int button(java.awt.Point p) {
+      int i = list.locationToIndex(p);
+      if (i < 0) return -1;
+      var cell = list.getCellBounds(i, i);
+      return cell.contains(p) && p.x >= cell.x + cell.width - JBUI.scale(30) && model.get(i) instanceof Row r
+          && (!r.term().status().isEmpty() || !r.term().resume().isEmpty()) ? i : -1;
+    }
+
+    void hover(int i) {
+      if (i == hovered) return;
+      hovered = i;
+      list.setCursor(i < 0 ? null : java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+      list.repaint();
+    }
+
+    /** The status button: stops an online agent, resumes an offline one. A second press within 3 s is ignored. */
+    void press(Term t) {
+      long now = System.currentTimeMillis();
+      if (now - pressed.getOrDefault(t.address(), 0L) < 3000) return;
+      pressed.put(t.address(), now);
+      list.repaint();
+      if (t.resume().isEmpty()) stop(t, true);
+      else wake(t);
+    }
+
+    /**
+     * Stops the agent but keeps its row. The terminal is kept (an agent with no shell under it gets one from herdr-core),
+     * labels remember the title and the command that resumes the conversation, then the agent gets SIGTERM. An agent that
+     * can't be resumed is stopped only if the user agrees (`ask`); without `ask` it is left running.
+     */
+    void stop(Term t, boolean ask) {
+      bg(() -> {
+        var o = JsonParser.parseString(hc(null, List.of("get", t.address(), "--json"))).getAsJsonObject();
+        var fg = obj(o, "foreground");
+        var pid = str(fg, "pid");
+        if (pid.isEmpty() || str(obj(o, "status"), "state").isEmpty()) return; // the agent is gone already: never SIGTERM the shell
+        var name = str(fg, "name");
+        var label = str(obj(o, "labels"), RESUME).split(" ", 2);
+        var id = name.equals("claude") ? claudeSession(pid) : name.equals("codex") ? codexSession(pid) : null;
+        var command = resumeCommand(name, label.length == 2 ? label[1] : "", id);
+        Job kill = () -> {
+          hc(null, List.of("keep", t.address()));
+          var labels = new ArrayList<>(List.of("label", t.address(), STOPPED + "=" + t.activeMs() + " " + t.title()));
+          if (command != null) labels.add(RESUME + "=" + str(o, "pid") + " " + command);
+          hc(null, labels);
+          ProcessHandle.of(Long.parseLong(pid)).ifPresent(ProcessHandle::destroy);
+          refresh();
+        };
+        if (command != null) kill.run();
+        else if (ask) ApplicationManager.getApplication().invokeLater(() -> {
+          if (Messages.showYesNoDialog(project, t.title() + " (" + name + ") can't be resumed after a stop. Stop it?", "Stop", null) == Messages.YES) bg(kill);
+        });
+      });
+    }
+
+    /** Brings a stopped agent back in its shell: the stop mark goes, then the same path as after a restart. */
+    void wake(Term t) {
+      bg(() -> {
+        var pid = str(JsonParser.parseString(hc(null, List.of("get", t.address(), "--json"))).getAsJsonObject(), "pid");
+        hc(null, List.of("label", t.address(), STOPPED + "="));
+        resume(new Lost(t.address(), pid, t.resume()));
+        refresh();
+      });
+    }
+
     /** Background thread: reads terminals from hc. */
     void refresh() {
       try {
@@ -663,12 +839,22 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
           } catch (Exception e) { // retried next poll
           }
         }
+        // Hourly, and on the first poll (an IDE opened in the morning): agents idle 12 h+ are stopped like with the button.
+        long now = System.currentTimeMillis();
+        if (project.getBasePath() != null && sweepDue(now)) for (var t : stale(inProject(terms, project.getBasePath()), now)) stop(t, false);
       } catch (Exception e) {
         terms = List.of();
         ApplicationManager.getApplication().invokeLater(() -> list.getEmptyText().setText("hc: " + e.getMessage()));
       }
       notifyChanges(mine());
       render();
+    }
+
+    /** Whether the hourly stop of stale agents is due; true once per hour, so polls racing (a stop refreshes too) don't run it twice. */
+    synchronized boolean sweepDue(long now) {
+      if (now - swept < SWEEP_MS) return false;
+      swept = now;
+      return true;
     }
 
     List<Term> mine() {
@@ -788,7 +974,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
           if (!pid.isEmpty()) hc(null, List.of("label", str(o, "address"), RESUME + "=" + pid + " " + resume));
         }
         if (typed != null) hc(null, List.of("send", str(o, "address"), typed));
-        var t = new Term(str(o, "address"), str(o, "agent"), str(o, "agent"), str(o, "agent"), str(o, "cwd"), "", System.currentTimeMillis(), "");
+        var t = new Term(str(o, "address"), str(o, "agent"), str(o, "agent"), str(o, "agent"), str(o, "cwd"), "", System.currentTimeMillis(), "", "");
         ApplicationManager.getApplication().invokeLater(() -> open(t));
         refresh();
       });
@@ -801,7 +987,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     // ponytail: a window per project; two open projects nested in one another could both resume the same terminal.
     void resume(Lost l) throws Exception {
       hc(null, List.of("label", l.address(), RESUME + "=" + l.pid() + " " + l.command()));
-      var typed = l.command();
+      var typed = claudeResume(l.command(), AirhcToolWindow::hasConversation);
       var log = AGY_LOG.matcher(typed);
       if (log.find()) { // agy rewrites its log on start, so the label keeps the plain command and the id is read anew each time
         var file = Path.of(log.group(1));
@@ -1005,8 +1191,53 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
         + "{\"address\":\"t2\",\"cwd\":\"/x\",\"pid\":5,\"labels\":{\"airhc.resume\":\"5 claude --resume v\"}},"             // same shell: /exit, leave it
         + "{\"address\":\"t3\",\"cwd\":\"/y\",\"pid\":7,\"labels\":{\"airhc.resume\":\"5 claude --resume w\"}},"             // another project
         + "{\"address\":\"t4\",\"cwd\":\"/x\",\"pid\":null,\"labels\":{\"airhc.resume\":\"5 claude --resume z\"}},"          // no shell yet
-        + "{\"address\":\"t5\",\"cwd\":\"/x\",\"pid\":7,\"labels\":{}}]}}", "/x");
+        + "{\"address\":\"t5\",\"cwd\":\"/x\",\"pid\":7,\"labels\":{}},"
+        + "{\"address\":\"t6\",\"cwd\":\"/x\",\"pid\":7,\"labels\":{\"airhc.resume\":\"5 claude --resume s\",\"airhc.stopped\":\"Fix\"}}]}}", "/x"); // stopped: stays
     check(lost.equals(List.of(new Lost("t1", "7", "claude --model opus --resume u"))), lost);
+    var stop = parse("{\"result\":{\"terminals\":["
+        + "{\"address\":\"s1\",\"pid\":5,\"cwd\":\"/x\",\"title\":\"me@host: ~\",\"foreground\":{\"name\":\"bash\",\"pid\":5},\"status\":null,\"status_ms\":" + now + ","
+        + "\"labels\":{\"airhc.resume\":\"5 claude --model opus --resume u\",\"airhc.stopped\":\"1700000000000 Fix login\"}},"        // stopped
+        + "{\"address\":\"s2\",\"pid\":5,\"cwd\":\"/x\",\"title\":\"Agent\",\"foreground\":{\"name\":\"claude\",\"pid\":6},\"status\":{\"app\":\"claude-code\",\"state\":\"idle\"},"
+        + "\"labels\":{\"airhc.resume\":\"5 claude --resume u\",\"airhc.stopped\":\"Old\"}},"                                       // running again
+        + "{\"address\":\"s3\",\"pid\":5,\"cwd\":\"/x\",\"title\":\"vim\",\"foreground\":{\"name\":\"vim\",\"pid\":6},\"status\":null,"
+        + "\"labels\":{\"airhc.resume\":\"5 claude --resume u\"}},"                                                                 // shell busy
+        + "{\"address\":\"s4\",\"pid\":5,\"cwd\":\"/x\",\"title\":\"me@host: ~\",\"foreground\":{\"name\":\"bash\",\"pid\":5},\"status\":null,\"status_ms\":7,"
+        + "\"labels\":{\"airhc.stopped\":\"Old format\"}}]}}");                                                                     // stopped by 0.31 before the time was kept
+    check(stop.get(0).resume().equals("claude --model opus --resume u") && stop.get(0).app().equals("claude") && stop.get(0).title().equals("Fix login")
+        && stop.get(0).activeMs() == 1700000000000L && stop.get(3).title().equals("Old format") && stop.get(3).activeMs() == 7
+        && stop.get(1).resume().isEmpty() && stop.get(1).title().equals("Agent") && stop.get(2).resume().isEmpty(), stop);
+    check("claude --model opus --resume n".equals(resumeCommand("claude", "claude --model opus --resume o", "n"))
+        && "claude --resume n".equals(resumeCommand("claude", "", "n")) && "claude --resume n".equals(resumeCommand("claude", "codex -m x", "n"))
+        && "claude --resume o".equals(resumeCommand("claude", "claude --resume o", null))
+        && "codex -m m resume n".equals(resumeCommand("codex", "codex -m m resume o", "n")) && "codex -m m resume n".equals(resumeCommand("codex", "codex -m m", "n"))
+        && resumeCommand("codex", "", null) == null && "agy --log-file '/l'".equals(resumeCommand("agy", "agy --log-file '/l'", null))
+        && resumeCommand("grok", "", null) == null && resumeCommand("claudex", "claude x", "n") == null, "resumeCommand");
+    check(sound("working", "") == null, "no sound for a stopped agent");
+    var old = now - STALE_MS;
+    var aged = List.of(new Term("a1", "claude", "claude", "x", "/x", "idle", old, "", ""),        // idle 12 h: stop
+        new Term("a2", "codex", "codex", "x", "/x", "blocked", old - day, "", ""),                  // waits a day: stop
+        new Term("a3", "claude", "claude", "x", "/x", "working", old - day, "", ""),                // working all day: busy
+        new Term("a4", "claude", "claude", "x", "/x", "done", old + 60_000, "", ""),                // 11 h 59 m: not yet
+        new Term("a5", "bash", "bash", "x", "/x", "", old - day, "", ""),                           // a shell
+        new Term("a6", "claude", "bash", "x", "/x", "", old - day, "", "claude --resume u"));       // stopped already
+    check(stale(aged, now).equals(aged.subList(0, 2)), stale(aged, now));
+    check(claudeResume("claude --model opus --resume " + u1, id -> false).equals("claude --model opus --session-id " + u1)
+        && claudeResume("claude --resume " + u1, id -> false).equals("claude --session-id " + u1)
+        && claudeResume("claude --resume " + u1, id -> true).equals("claude --resume " + u1)
+        && claudeResume("codex resume " + u1, id -> false).equals("codex resume " + u1), "claudeResume");
+    var home = System.getProperty("user.home");
+    try {
+      var dir = Files.createTempDirectory(Path.of("/var/tmp"), "airhc-selfcheck-");
+      Files.createDirectories(dir.resolve(".claude/sessions"));
+      Files.writeString(dir.resolve(".claude/sessions/7.json"), "{\"pid\":7,\"sessionId\":\"" + u1 + "\"}");
+      Files.writeString(dir.resolve(".claude/sessions/8.json"), "{\"pid\":8,\"sessionId\":\"x; rm y\"}");
+      System.setProperty("user.home", dir.toString());
+      check(u1.equals(claudeSession("7")) && claudeSession("8") == null && claudeSession("9") == null, "claudeSession");
+    } catch (java.io.IOException e) {
+      throw new AssertionError(e);
+    } finally {
+      System.setProperty("user.home", home);
+    }
     System.out.println("self-check ok");
   }
 

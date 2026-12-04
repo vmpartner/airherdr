@@ -1,7 +1,7 @@
 <idea-plugin>
   <id>com.github.vmpartner.airherdr</id>
   <name>AirHerdr</name>
-  <version>0.30</version>
+  <version>0.32.0</version>
   <vendor url="https://github.com/vmpartner/airherdr" email="vmpartner@gmail.com">vitams</vendor>
   <!-- ponytail: hand copy of README.md (intro, Features, Requirements, Limitations); keep them in sync -->
   <description><![CDATA[
@@ -19,6 +19,9 @@ git, files and the editor stay with the IDE.</p>
   <li>Launchers: buttons that start a new session and run a command in it (<code>claude</code>, <code>codex</code>, …).
     Add them with the gear button.</li>
   <li>Sessions survive a reboot. A Claude, Codex or agy session started from a launcher resumes the same conversation.</li>
+  <li>The status icon is a button: on an online agent it stops it, and the row stays, grey, with a resume button that
+    brings back the same conversation (Claude and Codex; agy when started from a launcher).</li>
+  <li>Agents idle for 12 hours are stopped the same way, checked hourly; a working one is left alone.</li>
   <li>Right-click a session: Send Message, Interrupt, Kill.</li>
   <li>A sound when an agent finishes or waits for you; the bell button mutes it.</li>
   <li>Shows the current project's sessions; the funnel button shows all.</li>

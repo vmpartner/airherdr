@@ -22,6 +22,11 @@ sessions into the IDE. Agents, sub-agents and long-lived terminals come from
   (`claude`, `codex`, …). Add them with the gear button.
 - Sessions survive a reboot. A Claude, Codex or agy session started
   from a launcher resumes the same conversation.
+- The status icon is a button: on an online agent it stops it, and the row
+  stays, grey, with a resume button that brings back the same conversation
+  (Claude and Codex; agy when started from a launcher).
+- Agents idle for 12 hours are stopped the same way, checked hourly; a
+  working one is left alone.
 - Right-click a session: Send Message, Interrupt, Kill.
 - A sound when an agent finishes or waits for you; the bell button mutes it.
 - Shows the current project's sessions; the funnel button shows all.
