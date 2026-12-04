@@ -12,15 +12,17 @@ on top of <a href="https://herdr.dev">herdr-core</a> (<code>hc</code>).</p>
 while sessions open as regular editor tabs right next to your code, project tree, and Git tools.</p>
 <p><img src="https://raw.githubusercontent.com/vmpartner/airherdr/main/docs/screenshot.png" alt="AirHerdr in JetBrains"></p>
 <h2>Why <code>hc</code> (herdr-core) — and how it beats a plain terminal</h2>
+<p>Normally every CLI agent lives in its own isolated terminal. <b><code>hc</code> connects agents together
+and adds a shared control layer</b> — every session gets a short address (e.g. <code>t1b</code>), so agents
+can call other agents, read each other's output, talk back and forth, and be controlled from one place:</p>
 <ul>
-  <li><b>Hand off a task to another agent in one sentence:</b> every <code>hc</code> terminal has a short
-    address (e.g. <code>t1b</code>). When Claude hits a limit or gets stuck, open another agent and tell it:
-    <i>"read session <code>t1b</code> through <code>hc</code> and continue its work."</i> No copy-pasting logs
-    or re-explaining context.</li>
-  <li><b>Agents can spawn and talk to each other:</b> one agent can spin up sub-agents through <code>hc</code>,
-    send them messages, and wait for their results.</li>
-  <li><b>Sessions don't die:</b> closing a tab or the IDE doesn't stop your agents — they keep running in the
-    background and survive a reboot.</li>
+  <li><b>Agents can call and talk to each other:</b> one agent can spin up other agents through
+    <code>hc</code>, send them messages, answer their questions, and wait for their results.</li>
+  <li><b>Hand off a task to another agent in one sentence:</b> when Claude hits a limit or gets stuck, open
+    another agent and tell it: <i>"read session <code>t1b</code> through <code>hc</code> and continue its
+    work."</i> No copy-pasting logs or re-explaining context.</li>
+  <li><b>Shared controls and sessions that don't die:</b> message, interrupt, or stop any agent; closing a tab
+    or the IDE doesn't stop them, and sessions survive a reboot.</li>
 </ul>
 <h2>What AirHerdr adds inside the IDE</h2>
 <ul>

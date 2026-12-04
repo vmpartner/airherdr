@@ -14,21 +14,29 @@ next to your code, project tree, and Git tools.
 
 ## Why `hc` (herdr-core) — and how it beats a plain terminal
 
-In `hc`, every agent terminal is an addressable session (for example, `t1b`;
-hover a row to see its address) running in the background independently from
-the IDE. That unlocks things a built-in terminal can't do:
+Normally every CLI agent lives in its own isolated terminal and has no idea
+other agents exist. **`hc` solves this: agents gain a way to connect to each
+other and a shared control layer.**
 
+Every session in `hc` gets a short address (for example, `t1b`; hover a row to
+see it) and runs in the background independently from the IDE. Agents can now
+call other agents, read each other's output, talk back and forth, and wait for
+results — while you get a single place to steer all of them:
+
+- **Agents can call and talk to each other.** One agent can spin up other
+  agents through `hc` (e.g., one writes code while another writes tests or
+  reviews changes), send them messages, answer their questions, and wait for
+  them to finish.
 - **Hand off a task to another agent in one sentence.** Claude hit a rate
   limit, got stuck, or you want Codex to review and finish the feature? Open
   another agent and tell it:
   *"read session `t1b` through `hc` and continue its work."*
   The new agent reads the session's history and output itself — no copy-pasting
   logs or re-explaining the context.
-- **Agents can spawn and talk to each other.** One agent can spin up sub-agents
-  through `hc` (e.g., one writes code, another writes tests), send them
-  messages, and wait for their results.
-- **Sessions don't die.** Closing a tab or the entire IDE doesn't stop your
-  agents — they keep running in the background and survive even a reboot.
+- **Shared controls and sessions that don't die.** Any agent can be messaged,
+  interrupted, or stopped — either by you or by another agent. Closing a tab or
+  the entire IDE doesn't kill anything: agents keep running in the background
+  and survive even a reboot.
 
 ## What AirHerdr adds inside the IDE
 
