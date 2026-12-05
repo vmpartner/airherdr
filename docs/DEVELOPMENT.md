@@ -152,7 +152,7 @@ Settings → Plugins → ⚙ → Install Plugin from Disk → выбрать jar
 | `resources/icons/airhc.svg`, `airhc_dark.svg` | иконка панели: агент с двумя суб-агентами |
 | `resources/META-INF/pluginIcon.svg`, `pluginIcon_dark.svg` | иконка плагина в Marketplace и Settings → Plugins, 40×40 |
 | `build.sh` | сборка jar и self-check |
-| `README.md`, `README.ru.md` | для пользователей: что это, скриншот, установка |
+| `../../prox/README.md`, `README.ru.md` | для пользователей: что это, скриншот, установка |
 | `docs/DEVELOPMENT.md` | этот файл; `CLAUDE.md` ссылается на него |
 | `docs/screenshot.png` | скриншот для README |
 
