@@ -36,11 +36,13 @@ import com.intellij.ui.ClickListener;
 import com.intellij.ui.ClientProperty;
 import com.intellij.ui.ColorUtil;
 import com.intellij.ui.JBColor;
+import com.intellij.ui.JBIntSpinner;
 import com.intellij.ui.PopupHandler;
 import com.intellij.ui.ScrollPaneFactory;
 import com.intellij.ui.SimpleColoredComponent;
 import com.intellij.ui.SimpleListCellRenderer;
 import com.intellij.ui.SimpleTextAttributes;
+import com.intellij.ui.components.JBCheckBox;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBList;
 import com.intellij.ui.components.JBTextField;
@@ -90,15 +92,16 @@ import java.util.regex.Pattern;
 /** Tool window "AirHerdr": herdr-core terminals as an Air-like session list, each opened as an editor tab. */
 public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
   private static final String ALL = "hc.allProjects", MUTE = "airhc.mute", COLLAPSED = "airhc.collapsed", LAUNCHERS = "airhc.launchers";
+  // The gear's settings, for all projects: auto-stop on, idle hours before it, sound volume in %.
+  private static final String AUTOSTOP = "airhc.autostop", IDLE_HOURS = "airhc.idleHours", VOLUME = "airhc.volume";
+  static final int DEFAULT_IDLE_HOURS = 12, DEFAULT_VOLUME = 40;
   private static final List<String> GROUPS = List.of("Today", "This week", "Older");
-  // ponytail: Linux desktop sounds played with paplay; make these settings when another OS or other sounds are needed.
+  // ponytail: Linux desktop sounds played with paplay; make the files settings when another OS or other sounds are needed.
   // Per kind: the first file that exists. Ocean (KDE) is the soft set, freedesktop the fallback.
-  private static final int VOLUME = 65536 * 40 / 100; // paplay: 65536 is full volume
   private static final Map<String, List<String>> SOUND_FILES = Map.of(
       "done", List.of("/usr/share/sounds/ocean/stereo/completion-success.oga", "/usr/share/sounds/freedesktop/stereo/message.oga"),
       "blocked", List.of("/usr/share/sounds/ocean/stereo/dialog-question.oga", "/usr/share/sounds/freedesktop/stereo/dialog-information.oga"));
-  // ponytail: constants; a setting when someone needs other numbers or wants it off.
-  static final long SWEEP_MS = 3_600_000L, STALE_MS = 12 * 3_600_000L; // hourly, the project's agents idle 12 h+ are stopped
+  static final long HOUR_MS = 3_600_000L, SWEEP_MS = HOUR_MS; // hourly, the project's agents idle for the set hours are stopped
   private static final Key<Icon> TAB_ICON = Key.create("airhc.tabIcon");
   private static final Path HERDR_ICONS = Path.of(System.getProperty("user.home"), ".config/herdr-app/icons");
   private static final Map<String, Optional<Icon>> ICONS = new ConcurrentHashMap<>();
@@ -355,9 +358,9 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
    * under their parent like in Herdr. `collapsed` holds folded group names and folded parents' addresses.
    */
   /** Terminals in the project folder plus all their descendants: sub-agents often work elsewhere (/var/tmp worktrees). */
-  /** Online agents with no activity for {@link #STALE_MS}; a working one is busy, however old its status. */
-  static List<Term> stale(List<Term> terms, long now) {
-    return terms.stream().filter(t -> !t.status().isEmpty() && !t.status().equals("working") && now - t.activeMs() >= STALE_MS).toList();
+  /** Online agents with no activity for staleMs; a working one is busy, however old its status. */
+  static List<Term> stale(List<Term> terms, long now, long staleMs) {
+    return terms.stream().filter(t -> !t.status().isEmpty() && !t.status().equals("working") && now - t.activeMs() >= staleMs).toList();
   }
 
   static List<Term> inProject(List<Term> terms, String base) {
@@ -587,13 +590,14 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
 
       newSession.addActionListener(e -> newSession());
       var toolbar = ActionManager.getInstance().createActionToolbar("hc", new DefaultActionGroup(
-          DumbAwareAction.create("Add Launcher…", AllIcons.General.Settings, e -> editLauncher(null)),
+          DumbAwareAction.create("Add Launcher…", AllIcons.General.Add, e -> editLauncher(null)),
           toggle("All Projects", "Show sessions outside this project", AllIcons.General.Filter, () -> props.getBoolean(ALL), on -> {
             props.setValue(ALL, on);
             render();
           }),
           toggle("Sounds", "Play a sound when an agent stops or waits for you", AllIcons.Toolwindows.Notifications,
-              () -> !PropertiesComponent.getInstance().getBoolean(MUTE), on -> PropertiesComponent.getInstance().setValue(MUTE, !on))), true);
+              () -> !PropertiesComponent.getInstance().getBoolean(MUTE), on -> PropertiesComponent.getInstance().setValue(MUTE, !on)),
+          DumbAwareAction.create("Settings…", AllIcons.General.Settings, e -> editSettings())), true);
       toolbar.setTargetComponent(list);
       var top = new JPanel(new BorderLayout());
       top.setBorder(JBUI.Borders.empty(2, 4));
@@ -839,9 +843,11 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
           } catch (Exception e) { // retried next poll
           }
         }
-        // Hourly, and on the first poll (an IDE opened in the morning): agents idle 12 h+ are stopped like with the button.
+        // Hourly, and on the first poll (an IDE opened in the morning): agents idle for the set hours (12) are stopped like with the button.
         long now = System.currentTimeMillis();
-        if (project.getBasePath() != null && sweepDue(now)) for (var t : stale(inProject(terms, project.getBasePath()), now)) stop(t, false);
+        var app = PropertiesComponent.getInstance();
+        if (project.getBasePath() != null && app.getBoolean(AUTOSTOP, true) && sweepDue(now))
+          for (var t : stale(inProject(terms, project.getBasePath()), now, app.getInt(IDLE_HOURS, DEFAULT_IDLE_HOURS) * HOUR_MS)) stop(t, false);
       } catch (Exception e) {
         terms = List.of();
         ApplicationManager.getApplication().invokeLater(() -> list.getEmptyText().setText("hc: " + e.getMessage()));
@@ -875,7 +881,8 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       for (var kind : kinds) {
         try {
           var file = SOUND_FILES.get(kind).stream().filter(f -> Files.exists(Path.of(f))).findFirst();
-          if (file.isPresent()) new ProcessBuilder("paplay", "--volume=" + VOLUME, file.get()).start();
+          // paplay: 65536 is full volume
+          if (file.isPresent()) new ProcessBuilder("paplay", "--volume=" + 65536 * PropertiesComponent.getInstance().getInt(VOLUME, DEFAULT_VOLUME) / 100, file.get()).start();
         } catch (Exception ignored) { // no player: stay silent
         }
       }
@@ -1026,7 +1033,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       buttons.repaint();
     }
 
-    /** Name, command (`claude --model fable`) and icon of a launcher button: a new one from the gear (old == null), or old edited in place. */
+    /** Name, command (`claude --model fable`) and icon of a launcher button: a new one from the + button (old == null), or old edited in place. */
     void editLauncher(Launcher old) {
       var name = new JBTextField(old == null ? "" : old.name());
       var command = new JBTextField(old == null ? "" : old.command());
@@ -1081,6 +1088,56 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       if (i >= 0) all.set(i, l);
       else all.add(l); // new, or old already removed elsewhere
       saveLaunchers(all);
+    }
+
+    /** The gear: every setting in one dialog. All Projects is this project's; the rest are for all projects. */
+    void editSettings() {
+      var app = PropertiesComponent.getInstance();
+      var all = new JBCheckBox("Show sessions from all projects", props.getBoolean(ALL));
+      var sounds = new JBCheckBox("Play a sound when an agent finishes or waits for you", !app.getBoolean(MUTE));
+      var volume = new JBIntSpinner(app.getInt(VOLUME, DEFAULT_VOLUME), 0, 100);
+      var autostop = new JBCheckBox("Stop idle agents automatically", app.getBoolean(AUTOSTOP, true));
+      var hours = new JBIntSpinner(app.getInt(IDLE_HOURS, DEFAULT_IDLE_HOURS), 1, 720);
+      Runnable enable = () -> {
+        volume.setEnabled(sounds.isSelected());
+        hours.setEnabled(autostop.isSelected());
+      };
+      enable.run();
+      sounds.addItemListener(e -> enable.run());
+      autostop.addItemListener(e -> enable.run());
+      var hint = new JBLabel("Checked every hour. Working agents are left alone; a stopped one resumes from its row.",
+          UIUtil.ComponentStyle.SMALL, UIUtil.FontColor.BRIGHTER);
+      var form = FormBuilder.createFormBuilder()
+          .addComponent(all)
+          .addSeparator()
+          .addComponent(sounds)
+          .addLabeledComponent("Volume, %:", volume)
+          .addSeparator()
+          .addComponent(autostop)
+          .addLabeledComponent("Stop after idle, hours:", hours)
+          .addComponentToRightColumn(hint)
+          .getPanel();
+      var dialog = new DialogWrapper(project) {
+        {
+          setTitle("AirHerdr Settings");
+          init();
+        }
+
+        @Override
+        protected JComponent createCenterPanel() {
+          return form;
+        }
+      };
+      if (!dialog.showAndGet()) return;
+      props.setValue(ALL, all.isSelected());
+      app.setValue(MUTE, !sounds.isSelected());
+      app.setValue(VOLUME, volume.getNumber(), DEFAULT_VOLUME);
+      app.setValue(AUTOSTOP, autostop.isSelected(), true); // with its default: the 2-argument form drops false, read back as true
+      app.setValue(IDLE_HOURS, hours.getNumber(), DEFAULT_IDLE_HOURS);
+      synchronized (this) {
+        swept = 0; // a new idle time applies at the next poll, not within the hour
+      }
+      render();
     }
 
     static DumbAwareToggleAction toggle(String text, String description, Icon icon, java.util.function.BooleanSupplier get, java.util.function.Consumer<Boolean> set) {
@@ -1213,14 +1270,15 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
         && resumeCommand("codex", "", null) == null && "agy --log-file '/l'".equals(resumeCommand("agy", "agy --log-file '/l'", null))
         && resumeCommand("grok", "", null) == null && resumeCommand("claudex", "claude x", "n") == null, "resumeCommand");
     check(sound("working", "") == null, "no sound for a stopped agent");
-    var old = now - STALE_MS;
+    var old = now - DEFAULT_IDLE_HOURS * HOUR_MS;
     var aged = List.of(new Term("a1", "claude", "claude", "x", "/x", "idle", old, "", ""),        // idle 12 h: stop
         new Term("a2", "codex", "codex", "x", "/x", "blocked", old - day, "", ""),                  // waits a day: stop
         new Term("a3", "claude", "claude", "x", "/x", "working", old - day, "", ""),                // working all day: busy
         new Term("a4", "claude", "claude", "x", "/x", "done", old + 60_000, "", ""),                // 11 h 59 m: not yet
         new Term("a5", "bash", "bash", "x", "/x", "", old - day, "", ""),                           // a shell
         new Term("a6", "claude", "bash", "x", "/x", "", old - day, "", "claude --resume u"));       // stopped already
-    check(stale(aged, now).equals(aged.subList(0, 2)), stale(aged, now));
+    check(stale(aged, now, DEFAULT_IDLE_HOURS * HOUR_MS).equals(aged.subList(0, 2)), stale(aged, now, DEFAULT_IDLE_HOURS * HOUR_MS));
+    check(stale(aged, now, 13 * HOUR_MS).equals(aged.subList(1, 2)), "13 h: only the day-old one");
     check(claudeResume("claude --model opus --resume " + u1, id -> false).equals("claude --model opus --session-id " + u1)
         && claudeResume("claude --resume " + u1, id -> false).equals("claude --session-id " + u1)
         && claudeResume("claude --resume " + u1, id -> true).equals("claude --resume " + u1)

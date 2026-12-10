@@ -69,17 +69,20 @@ on. AirHerdr keeps everything in one IDE window:
   **▶** button. Come back two days later, click **▶**, and the same
   conversation resumes in the same shell (Claude, Codex, and `agy` started from
   a launcher). Forget to stop one yourself? Agents idle for 12 hours are
-  stopped automatically, while working ones are left alone.
+  stopped automatically, while working ones are left alone (the hours, or
+  turning it off, are in the gear's settings).
 
 ## More details
 
 - **terminal** button or **Ctrl+Shift+T** opens a new `hc` shell in the project
   folder.
-- Configure launchers with the gear button; right-click a launcher to edit or
+- Add launchers with the **+** button; right-click a launcher to edit or
   remove it.
 - Right-click a session: **Send Message**, **Interrupt**, **Kill**.
 - The bell button mutes sound notifications; the funnel button toggles between
   the current project and all sessions.
+- The gear button opens all settings: all projects, sounds and their volume,
+  auto-stop on or off, and how many idle hours before it stops an agent.
 
 ## Requirements
 
