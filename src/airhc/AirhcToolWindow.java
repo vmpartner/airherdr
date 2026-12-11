@@ -626,7 +626,11 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       });
       var north = new JPanel(new BorderLayout());
       north.add(top, BorderLayout.NORTH);
-      north.add(search, BorderLayout.SOUTH);
+      // Same left edge as the terminal and launcher buttons above it: 4 px border + 4 px gap.
+      var box = new JPanel(new BorderLayout());
+      box.setBorder(JBUI.Borders.empty(0, 8, 4, 8));
+      box.add(search);
+      north.add(box, BorderLayout.SOUTH);
       add(north, BorderLayout.NORTH);
       add(ScrollPaneFactory.createScrollPane(list, true), BorderLayout.CENTER);
 

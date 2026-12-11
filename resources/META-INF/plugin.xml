@@ -1,7 +1,7 @@
 <idea-plugin>
   <id>com.github.vmpartner.airherdr</id>
   <name>AirHerdr</name>
-  <version>0.34.0</version>
+  <version>0.34.1</version>
   <vendor url="https://github.com/vmpartner/airherdr" email="vmpartner@gmail.com">vitams</vendor>
   <!-- ponytail: hand copy of README.md (intro, Why hc, What AirHerdr adds, Requirements, Limitations); keep them in sync -->
   <description><![CDATA[
