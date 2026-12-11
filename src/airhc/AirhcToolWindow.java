@@ -5,6 +5,7 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import com.intellij.icons.AllIcons;
 import com.intellij.ide.FileIconProvider;
+import com.intellij.ide.IdeTooltipManager;
 import com.intellij.ide.util.PropertiesComponent;
 import com.intellij.openapi.actionSystem.ActionManager;
 import com.intellij.openapi.actionSystem.ActionUpdateThread;
@@ -35,10 +36,12 @@ import com.intellij.ui.AnimatedIcon;
 import com.intellij.ui.ClickListener;
 import com.intellij.ui.ClientProperty;
 import com.intellij.ui.ColorUtil;
+import com.intellij.ui.DocumentAdapter;
 import com.intellij.ui.JBColor;
 import com.intellij.ui.JBIntSpinner;
 import com.intellij.ui.PopupHandler;
 import com.intellij.ui.ScrollPaneFactory;
+import com.intellij.ui.SearchTextField;
 import com.intellij.ui.SimpleColoredComponent;
 import com.intellij.ui.SimpleListCellRenderer;
 import com.intellij.ui.SimpleTextAttributes;
@@ -80,6 +83,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -373,6 +377,12 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     return terms.stream().filter(t -> keep.contains(t.address())).toList();
   }
 
+  /** Terminals whose title, agent, address or folder contains the query, case ignored; a match whose parent is not one shows at the top. */
+  static List<Term> find(List<Term> terms, String query) {
+    var q = query.strip().toLowerCase(Locale.ROOT);
+    return terms.stream().filter(t -> String.join("\n", t.title(), t.app(), t.address(), t.cwd()).toLowerCase(Locale.ROOT).contains(q)).toList();
+  }
+
   static List<Object> rows(List<Term> terms, Set<String> collapsed, long now) {
     var known = new HashSet<String>();
     for (var t : terms) known.add(t.address());
@@ -575,6 +585,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     final Map<String, TerminalViewVirtualFile> tabs = new HashMap<>();
     final JPanel buttons = new JPanel(new WrapLayout(FlowLayout.LEFT, 4, 4));
     final JButton newSession = new JButton("terminal",namedIcon("shell"));
+    final SearchTextField search = new SearchTextField(false);
     volatile List<Term> terms = List.of();
     Map<String, String> statuses; // address → status at the previous read, null before the first
     int hovered = -1; // row whose stop/resume button is under the pointer
@@ -607,7 +618,16 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       top.add(toolbar.getComponent(), BorderLayout.EAST);
       top.add(buttons, BorderLayout.SOUTH);
       renderLaunchers();
-      add(top, BorderLayout.NORTH);
+      search.addDocumentListener(new DocumentAdapter() {
+        @Override
+        protected void textChanged(javax.swing.event.DocumentEvent e) {
+          render();
+        }
+      });
+      var north = new JPanel(new BorderLayout());
+      north.add(top, BorderLayout.NORTH);
+      north.add(search, BorderLayout.SOUTH);
+      add(north, BorderLayout.NORTH);
       add(ScrollPaneFactory.createScrollPane(list, true), BorderLayout.CENTER);
 
       list.getEmptyText().setText("No hc sessions");
@@ -644,7 +664,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
           left.setIcon(offline ? IconLoader.getDisabledIcon(programIcon(t)) : programIcon(t));
           left.append(t.title(), new SimpleTextAttributes("blocked".equals(t.status()) ? SimpleTextAttributes.STYLE_BOLD : SimpleTextAttributes.STYLE_PLAIN,
               offline && !selected ? UIUtil.getInactiveTextColor() : fg));
-          fold.setIcon(!parent ? null : collapsed.contains(t.address()) ? AllIcons.General.ArrowRight : AllIcons.General.ArrowDown);
+          fold.setIcon(!parent ? null : folds().contains(t.address()) ? AllIcons.General.ArrowRight : AllIcons.General.ArrowDown);
           time.setText(guides.isEmpty() ? age(t.activeMs(), System.currentTimeMillis()) : "");
           time.setForeground(selected ? fg : UIUtil.getContextHelpForeground());
           // The status is the button: hovered, an online agent's turns into stop; an offline one is always resume.
@@ -656,7 +676,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
         } else {
           guide.guides = "";
           guide.pad = 6;
-          left.setIcon(collapsed.contains(value) ? AllIcons.General.ArrowRight : AllIcons.General.ArrowDown);
+          left.setIcon(folds().contains(value) ? AllIcons.General.ArrowRight : AllIcons.General.ArrowDown);
           left.append(String.valueOf(value), SimpleTextAttributes.REGULAR_ATTRIBUTES);
           fold.setIcon(null);
           time.setText("");
@@ -748,6 +768,7 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
 
     /** Folds or unfolds a group or parent and remembers it per project; gone terminals are dropped, groups kept. */
     void fold(String key) {
+      if (folds() != collapsed) return; // searching shows everything unfolded; a click must not change the saved folds
       if (!collapsed.remove(key)) collapsed.add(key);
       var live = new HashSet<String>();
       for (var t : terms) live.add(t.address());
@@ -772,7 +793,9 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     void hover(int i) {
       if (i == hovered) return;
       hovered = i;
-      list.setCursor(i < 0 ? null : java.awt.Cursor.getPredefinedCursor(java.awt.Cursor.HAND_CURSOR));
+      // No hand cursor, and no tooltip left over the button: on Wayland (WLToolkit) the pointer blinked between the hand
+      // and a tooltip's I-beam. The button shows itself by its icon: stop, or resume.
+      if (i >= 0) IdeTooltipManager.getInstance().hideCurrentNow(false);
       list.repaint();
     }
 
@@ -888,7 +911,12 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
       }
     }
 
-    /** Any thread: applies filter and folding to the last read terminals. */
+    /** EDT: the folds in effect; none while searching, so a match inside a folded group or parent is seen. */
+    Set<String> folds() {
+      return search.getText().isBlank() ? collapsed : Set.of();
+    }
+
+    /** Any thread: applies filter, search and folding to the last read terminals. */
     void render() {
       var mine = mine();
       var all = terms;
@@ -896,7 +924,8 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
         // Editor tabs carry the same title as the list, and follow it when the agent renames its session.
         tabs.values().removeIf(f -> !FileEditorManager.getInstance(project).isFileOpen(f));
         for (var t : all) if (tabs.containsKey(t.address())) retitle(tabs.get(t.address()), t);
-        var rows = rows(mine, collapsed, System.currentTimeMillis());
+        var query = search.getText();
+        var rows = rows(query.isBlank() ? mine : find(mine, query), folds(), System.currentTimeMillis());
         if (rows.equals(Collections.list(model.elements()))) {
           list.repaint(); // ages tick
           return;
@@ -1197,6 +1226,9 @@ public final class AirhcToolWindow implements ToolWindowFactory, DumbAware {
     var all = new ArrayList<>(terms);
     all.addAll(away);
     check(inProject(all, "/x").equals(new ArrayList<>(List.of(t1, t2, t3, t4, t5, away.get(0)))), "project keeps sub-agents outside it");
+    check(find(terms, " FIX ").equals(List.of(t2)) && find(terms, "claude").equals(List.of(t2)) && find(terms, "t4").equals(List.of(t4))
+        && find(terms, "/x").size() == 5 && find(terms, "nope").isEmpty(), "find");
+    check(rows(find(terms, "sub"), Set.of(), now).equals(List.of("Today", new Row(t4, "", false))), "found sub-agent shows at the top");
     check(rows(terms, Set.of("Today"), now).equals(List.of("Today", "Older", new Row(t1, "", false))), "fold group");
     check(rows(terms, Set.of("t2"), now).subList(0, 2).equals(List.of("Today", new Row(t2, "", true))), "fold parent");
     check(age(now - 5 * 60_000, now).equals("5m") && age(now - 3 * day, now).equals("3d") && age(now - 15 * day, now).equals("2w"), "age");

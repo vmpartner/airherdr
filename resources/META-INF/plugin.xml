@@ -1,7 +1,7 @@
 <idea-plugin>
   <id>com.github.vmpartner.airherdr</id>
   <name>AirHerdr</name>
-  <version>0.33.0</version>
+  <version>0.34.0</version>
   <vendor url="https://github.com/vmpartner/airherdr" email="vmpartner@gmail.com">vitams</vendor>
   <!-- ponytail: hand copy of README.md (intro, Why hc, What AirHerdr adds, Requirements, Limitations); keep them in sync -->
   <description><![CDATA[
@@ -40,7 +40,7 @@ can call other agents, read each other's output, talk back and forth, and be con
     out with a <b>▶</b> button to resume the same conversation later. Agents idle for 12 hours are stopped
     automatically while working ones are left alone; the hours, or turning it off, are in Settings.</li>
   <li><b>More:</b> <b>terminal</b> button or <b>Ctrl+Shift+T</b> for a new <code>hc</code> shell in the
-    project folder; bell button to mute sounds; funnel button to show all projects; gear button for settings
+    project folder; search field to filter sessions; bell button to mute sounds; funnel button to show all projects; gear button for settings
     (sounds and volume, auto-stop and its idle hours).</li>
 </ul>
 <p><img src="https://raw.githubusercontent.com/vmpartner/airherdr/main/docs/tree.png" alt="Sub-agent tree"></p>

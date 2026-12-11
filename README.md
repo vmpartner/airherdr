@@ -79,6 +79,8 @@ on. AirHerdr keeps everything in one IDE window:
 - Add launchers with the **+** button; right-click a launcher to edit or
   remove it.
 - Right-click a session: **Send Message**, **Interrupt**, **Kill**.
+- The search field above the list filters sessions by title, agent, address,
+  or folder.
 - The bell button mutes sound notifications; the funnel button toggles between
   the current project and all sessions.
 - The gear button opens all settings: all projects, sounds and their volume,
